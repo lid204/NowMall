@@ -1,5 +1,13 @@
-import { NestFactory } from '@nestjs/core';
-import { AppModule } from './app.module.js';
+import { config } from 'dotenv';
+import { resolve } from 'node:path';
+
+// Load backend/.env (and fall back to project-root .env) before NestJS bootstraps.
+config({ path: resolve(process.cwd(), '.env') });
+config({ path: resolve(process.cwd(), '../.env'), override: false });
+
+const { NestFactory } = await import('@nestjs/core');
+const { AppModule } = await import('./app.module.js');
+const { ValidationPipe } = await import('@nestjs/common');
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -8,6 +16,13 @@ async function bootstrap() {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   });
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
   const port = Number(process.env.PORT ?? 3001);
   await app.listen(port);
   console.log(`NowMall backend listening on http://localhost:${port}`);

@@ -1,6 +1,6 @@
 # Dependencies
 node_modules/
-
+.claude/
 # Next.js
 frontend/.next/
 frontend/out/

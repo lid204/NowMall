@@ -258,4 +258,113 @@ export const adminApi = {
     authed<Inventory>(`/admin/inventory/${productId}`, { method: 'PATCH', body: JSON.stringify({ quantity }) }),
 };
 
+// ── Phase 4: cart/checkout/payment ─────────────────────────────────────
+export interface CartItem {
+  id: string;
+  productId: string;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+  available: number;
+  product: {
+    id: string;
+    name: string;
+    slug: string;
+    status: string;
+    price: string;
+    shop: { id: string; name: string; slug: string };
+    image: string | null;
+  };
+}
+
+export interface CartSummary {
+  id: string;
+  userId: string;
+  items: CartItem[];
+  subtotal: string;
+  total: string;
+  itemCount: number;
+}
+
+export interface CheckoutItemEntry {
+  cartItemId: string;
+  productId: string;
+  quantity: number;
+  unitPrice: string;
+  lineTotal: string;
+  product: { id: string; name: string; slug: string; image: string | null };
+  shop: { id: string; name: string; slug: string };
+}
+
+export interface CheckoutSummary {
+  items: CheckoutItemEntry[];
+  shops: { shopId: string; shopName: string; subtotal: string; itemIds: string[] }[];
+  subtotal: string;
+  total: string;
+  itemCount: number;
+  paymentMethod: 'VNPAY';
+}
+
+export interface Payment {
+  id: string;
+  userId: string;
+  amount: string;
+  status: 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+  paymentMethod: 'VNPAY';
+  vnpTxnRef: string;
+  vnpAmount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentDetail {
+  payment: Payment;
+  transactions: {
+    id: string;
+    paymentId: string;
+    provider: string;
+    amount: number;
+    status: string;
+    responseCode: string | null;
+    transactionNo: string | null;
+    bankCode: string | null;
+    payDate: string | null;
+    createdAt: string;
+  }[];
+}
+
+export const cartApi = {
+  get: () => authed<CartSummary>('/cart'),
+  add: (data: { productId: string; quantity: number }) =>
+    authed<CartSummary>('/cart/items', { method: 'POST', body: JSON.stringify(data) }),
+  update: (itemId: string, quantity: number) =>
+    authed<CartSummary>(`/cart/items/${itemId}`, { method: 'PATCH', body: JSON.stringify({ quantity }) }),
+  remove: (itemId: string) =>
+    authed<CartSummary>(`/cart/items/${itemId}`, { method: 'DELETE' }),
+  clear: () => authed<CartSummary>('/cart', { method: 'DELETE' }),
+};
+
+export const checkoutApi = {
+  prepare: (itemIds?: string[]) =>
+    authed<CheckoutSummary>('/checkout/prepare', {
+      method: 'POST',
+      body: JSON.stringify({ itemIds: itemIds ?? [] }),
+    }),
+};
+
+export const paymentsApi = {
+  createVnpay: (itemIds?: string[]) =>
+    authed<{ payment: Payment; paymentUrl: string }>('/payments/vnpay/create', {
+      method: 'POST',
+      body: JSON.stringify({ itemIds: itemIds ?? [] }),
+    }),
+  list: () => authed<Payment[]>('/payments'),
+  get: (id: string) => authed<PaymentDetail>(`/payments/${id}`),
+  cancel: (id: string) =>
+    authed<Payment>(`/payments/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+  // Called by the payment/result page with the VNPAY query (no JWT — public verify)
+  vnpayReturn: (query: Record<string, string | string[] | undefined>) =>
+    request<Payment>(`/payments/vnpay/return${toQuery(query as unknown as QueryParams)}`),
+};
+
 export { API_URL };

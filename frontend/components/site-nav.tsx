@@ -27,6 +27,11 @@ export function SiteNav() {
         <Link href="/shops" className={linkClass(pathname.startsWith("/shops"))}>
           Shops
         </Link>
+        {!loading && user != null && (
+          <Link href="/cart" className={linkClass(pathname.startsWith("/cart"))}>
+            Giỏ hàng
+          </Link>
+        )}
         {!loading && user?.role === "SELLER" && (
           <>
             <Link href="/seller/shop" className={linkClass(pathname.startsWith("/seller/shop"))}>

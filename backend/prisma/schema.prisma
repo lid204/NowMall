@@ -58,6 +58,45 @@ enum OrderStatus {
   CANCELLED
 }
 
+// ── Phase 7: Finance + Promotion enums ─────────────────────────────────
+enum DiscountBearer {
+  SELLER
+  ADMIN
+}
+
+enum PromotionScope {
+  ALL
+  SHOP
+  PRODUCT
+}
+
+enum PromotionStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum FinancialTxnType {
+  PAYMENT_RECEIVED
+  PLATFORM_FEE
+  SELLER_SETTLEMENT
+  DISCOUNT_SELLER
+  DISCOUNT_ADMIN
+  SHIPPING_FEE
+  SHIPPING_SUBSIDY
+}
+
+enum FinancialTxnStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum SettlementStatus {
+  PENDING
+  READY
+  SETTLED
+}
+
 // ── user / shop / catalog (Phases 2-3, unchanged except back-relations) ─
 model User {
   id           String   @id @default(cuid())
@@ -85,10 +124,13 @@ model Shop {
   description String?    @db.Text
   logo        String?    @db.VarChar(500)
   status      ShopStatus @default(PENDING)
+  latitude    Float?
+  longitude   Float?
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
   products    Product[]
   orders      Order[]
+  settlements SellerSettlement[]
 
   @@index([status])
   @@map("shops")
@@ -243,10 +285,21 @@ model Order {
   subtotal                Decimal              @db.Decimal(12, 2)
   totalAmount             Decimal              @db.Decimal(12, 2)
   shippingAddressSnapshot Json?
+  // Phase 7: financial snapshot (immutable, server-computed)
+  productAmount           Decimal?             @db.Decimal(12, 2)
+  sellerDiscountAmount    Decimal?             @db.Decimal(12, 2)
+  adminDiscountAmount     Decimal?             @db.Decimal(12, 2)
+  shippingFee             Decimal?             @db.Decimal(12, 2)
+  shippingDiscountAmount  Decimal?             @db.Decimal(12, 2)
+  customerPaidAmount      Decimal?             @db.Decimal(12, 2)
+  distanceKm              Float?
   createdAt               DateTime             @default(now())
   updatedAt               DateTime             @updatedAt
   items                   OrderItem[]
   statusHistory           OrderStatusHistory[]
+  financialTxns           FinancialTransaction[]
+  platformFee             PlatformFee?
+  settlement              SellerSettlement?
 
   @@unique([paymentId, shopId])
   @@index([checkoutGroupId])
@@ -282,4 +335,86 @@ model OrderStatusHistory {
 
   @@index([orderId])
   @@map("order_status_history")
+}
+
+// ── Phase 7: Promotion foundation (minimal) ──────────────────────────
+// 10 money types distinguished via discountBearer (SELLER | ADMIN).
+model Promotion {
+  id               String           @id @default(cuid()) @db.VarChar(50)
+  code             String           @unique @db.VarChar(50)
+  name             String           @db.VarChar(300)
+  discountType     String           @db.VarChar(20) // 'AMOUNT' | 'PERCENT'
+  discountValue    Decimal          @db.Decimal(12, 2)
+  maxDiscount      Decimal?         @db.Decimal(12, 2)
+  minOrderAmount   Decimal?         @db.Decimal(12, 2)
+  discountBearer   DiscountBearer
+  scope            PromotionScope   @default(ALL)
+  shopId           String?          @db.VarChar(50)
+  status           PromotionStatus  @default(ACTIVE)
+  startAt          DateTime?
+  endAt            DateTime?
+  usageLimit       Int?
+  usageCount       Int              @default(0)
+  perUserLimit     Int?
+  isFreeship       Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([code])
+  @@index([status])
+  @@index([shopId])
+  @@map("promotions")
+}
+
+// ── Phase 7: Finance ─────────────────────────────────────────────────
+model FinancialTransaction {
+  id          String             @id @default(cuid()) @db.VarChar(50)
+  paymentId   String             @db.VarChar(50)
+  orderId     String             @db.VarChar(50)
+  order       Order              @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  type        FinancialTxnType
+  amount      Decimal            @db.Decimal(12, 2)
+  status      FinancialTxnStatus @default(COMPLETED)
+  reference   String?            @db.VarChar(100)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@unique([paymentId, orderId, type])
+  @@index([paymentId])
+  @@index([orderId])
+  @@index([type])
+  @@map("financial_transactions")
+}
+
+model PlatformFee {
+  id              String   @id @default(cuid()) @db.VarChar(50)
+  orderId         String   @unique @db.VarChar(50)
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  shopId          String   @db.VarChar(50)
+  feeRate         Decimal  @db.Decimal(5, 4)
+  feeAmount       Decimal  @db.Decimal(12, 2)
+  calculationBase Decimal  @db.Decimal(12, 2)
+  createdAt       DateTime @default(now())
+
+  @@index([shopId])
+  @@map("platform_fees")
+}
+
+model SellerSettlement {
+  id             String           @id @default(cuid()) @db.VarChar(50)
+  shopId         String           @db.VarChar(50)
+  shop           Shop             @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  orderId        String           @unique @db.VarChar(50)
+  order          Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  grossAmount    Decimal          @db.Decimal(12, 2)
+  sellerDiscount Decimal          @db.Decimal(12, 2)
+  adminDiscount  Decimal          @db.Decimal(12, 2)
+  platformFee    Decimal          @db.Decimal(12, 2)
+  sellerAmount   Decimal          @db.Decimal(12, 2)
+  status         SettlementStatus @default(PENDING)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([shopId, status])
+  @@map("seller_settlements")
 }

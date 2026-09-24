@@ -35,13 +35,11 @@ export class PaymentsService {
     private readonly ordersService?: OrdersService | null,
   ) {}
 
-  async createVnpayPayment(userId: string, itemIds?: string[]): Promise<CreateVnpayPaymentResult> {
-    const summary = await this.checkoutService.prepare(userId, itemIds);
+  async createVnpayPayment(userId: string, itemIds?: string[], promotionCode?: string): Promise<CreateVnpayPaymentResult> {
+    const summary = await this.checkoutService.prepare(userId, itemIds, promotionCode);
 
-    // Reuse an existing PENDING payment only by creating a new one:
-    // multiple payments are allowed (idempotency is enforced on vnp_TxnRef per record).
     const amountDong = (() => {
-      const n = Number(summary.total);
+      const n = Number(summary.customerPaidAmount);
       if (!Number.isFinite(n) || n <= 0) {
         throw new BadRequestException('Invalid checkout total');
       }
@@ -71,6 +69,16 @@ export class PaymentsService {
           })),
           shops: summary.shops,
           total: summary.total,
+          // Phase 7 finance snapshot
+          productAmount: summary.productAmount,
+          sellerDiscountAmount: summary.sellerDiscountAmount,
+          adminDiscountAmount: summary.adminDiscountAmount,
+          shippingFee: summary.shippingFee,
+          shippingDiscountAmount: summary.shippingDiscountAmount,
+          customerPaidAmount: summary.customerPaidAmount,
+          distanceKm: summary.distanceKm,
+          freeship: summary.freeship,
+          promotionCode: summary.promotionCode,
         },
       },
     });
@@ -147,7 +155,6 @@ export class PaymentsService {
       throw new BadRequestException('Transaction reference mismatch');
     }
     if (!this.vnpay.verifyAmount(params.vnp_Amount, payment.vnpAmount)) {
-      // Amount tampering — record as FAILED transaction, never SUCCESS.
       await this.recordTransactionOnce({
         paymentId: payment.id,
         provider: 'VNPAY',
@@ -184,9 +191,7 @@ export class PaymentsService {
       rawData: params,
     });
 
-    // If payment already reached a terminal state, keep it (idempotent return).
     if (payment.status === 'SUCCESS' || payment.status === 'FAILED' || payment.status === 'CANCELLED') {
-      // Phase 5: ensure orders exist (idempotent — createOrdersFromPayment handles duplicates)
       if (nextStatus === 'SUCCESS') {
         await this.ordersService?.createOrdersFromPayment(payment.id);
       }
@@ -198,7 +203,6 @@ export class PaymentsService {
       data: { status: nextStatus },
     });
 
-    // Phase 5: create orders from successful payment snapshot
     if (nextStatus === 'SUCCESS') {
       await this.ordersService?.createOrdersFromPayment(updated.id);
     }
@@ -206,7 +210,6 @@ export class PaymentsService {
     return serialize(updated);
   }
 
-  /** Idempotency guard: one transaction per (payment, responseCode, transactionNo, payDate, bankCode). */
   private async recordTransactionOnce(data: {
     paymentId: string;
     provider: string;

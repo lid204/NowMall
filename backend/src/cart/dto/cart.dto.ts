@@ -20,4 +20,8 @@ export class UpdateCartItemDto {
 export class PrepareCheckoutDto {
   @IsOptional()
   itemIds?: string[];
+
+  @IsOptional()
+  @IsString()
+  promotionCode?: string;
 }

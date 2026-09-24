@@ -82,6 +82,9 @@ function makeTx() {
     inventory: { findUnique: vi.fn(), update: vi.fn() },
     cart: { findUnique: vi.fn() },
     cartItem: { deleteMany: vi.fn() },
+    platformFee: { create: vi.fn() },
+    sellerSettlement: { create: vi.fn() },
+    financialTransaction: { create: vi.fn() },
   };
 }
 
@@ -97,17 +100,37 @@ function makePrisma() {
     },
     orderItem: { create: vi.fn() },
     orderStatusHistory: { create: vi.fn() },
+    platformFee: { create: vi.fn() },
+    sellerSettlement: { create: vi.fn() },
     $transaction: vi.fn(),
   };
+}
+
+function makeFinanceService() {
+  return { financialTxnsForShop: vi.fn().mockResolvedValue(undefined) };
+}
+
+function makeFeeService() {
+  return { feeRate: vi.fn().mockReturnValue(new Prisma.Decimal('0.05')) };
+}
+
+function makeShippingService() {
+  return { calc: vi.fn().mockReturnValue({ shippingFee: 30000, shippingDiscountAmount: 0, customerShippingPaid: 30000, shippingSubsidy: 0 }) };
 }
 
 describe('OrdersService', () => {
   let prisma: ReturnType<typeof makePrisma>;
   let service: OrdersService;
+  let financeService: ReturnType<typeof makeFinanceService>;
+  let feeService: ReturnType<typeof makeFeeService>;
+  let shippingService: ReturnType<typeof makeShippingService>;
 
   beforeEach(() => {
     prisma = makePrisma();
-    service = new OrdersService(prisma as never);
+    financeService = makeFinanceService();
+    feeService = makeFeeService();
+    shippingService = makeShippingService();
+    service = new OrdersService(prisma as never, financeService as never, feeService as never, shippingService as never);
     vi.clearAllMocks();
   });
 

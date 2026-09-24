@@ -72,7 +72,17 @@ describe('PaymentsService', () => {
       items: [],
       shops: [],
       subtotal: '100000.00',
-      total: '100000.00',
+      productAmount: '100000.00',
+      sellerDiscountAmount: '0.00',
+      adminDiscountAmount: '0.00',
+      shippingFee: '30000.00',
+      shippingDiscountAmount: '0.00',
+      customerPaidAmount: '130000.00',
+      distanceKm: null,
+      freeship: false,
+      discountBearer: null,
+      promotionCode: null,
+      total: '130000.00',
       itemCount: 1,
       paymentMethod: 'VNPAY',
     });
@@ -88,21 +98,21 @@ describe('PaymentsService', () => {
       updatedAt: new Date(),
     }));
     const result = await service.createVnpayPayment('u1');
-    expect(checkout.prepare).toHaveBeenCalledWith('u1', undefined);
+    expect(checkout.prepare).toHaveBeenCalledWith('u1', undefined, undefined);
     expect(prisma.payment.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           userId: 'u1',
           status: 'PENDING',
           paymentMethod: 'VNPAY',
-          vnpAmount: 100000,
+          vnpAmount: 130000,
         }),
       }),
     );
     expect(result.payment.status).toBe('PENDING');
     expect(result.paymentUrl).toContain('sandbox.vnpayment.vn');
     expect(vnpay.buildPaymentUrl).toHaveBeenCalledWith(
-      expect.objectContaining({ amount: 100000, txnRef: expect.any(String) }),
+      expect.objectContaining({ amount: 130000, txnRef: expect.any(String) }),
     );
   });
 

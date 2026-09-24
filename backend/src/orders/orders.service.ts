@@ -9,6 +9,9 @@ import type { OrderStatus } from '@prisma/client';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { serializeDecimal } from '../common/serializers.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { FinanceService } from '../finance/finance.service.js';
+import { FeeService } from '../finance/fee.service.js';
+import { ShippingService } from '../shipping/shipping.service.js';
 
 // ── Status transition state machine ───────────────────────────────────
 const VALID_TRANSITIONS: Record<string, OrderStatus[]> = {
@@ -45,12 +48,26 @@ type SnapshotShop = {
   shopName: string;
   subtotal: string;
   itemIds: string[];
+  sellerDiscount?: string;
+  shippingFee?: string;
+  shippingDiscount?: string;
+  customerPaid?: string;
 };
 
 type PaymentSnapshot = {
   items: SnapshotItem[];
   shops: SnapshotShop[];
   total: string;
+  // Phase 7 finance fields (stored at Payment creation time from CheckoutService)
+  productAmount?: string;
+  sellerDiscountAmount?: string;
+  adminDiscountAmount?: string;
+  shippingFee?: string;
+  shippingDiscountAmount?: string;
+  customerPaidAmount?: string;
+  distanceKm?: number | null;
+  freeship?: boolean;
+  promotionCode?: string | null;
 };
 
 type SerializedOrder = {
@@ -64,6 +81,13 @@ type SerializedOrder = {
   subtotal: string;
   totalAmount: string;
   shippingAddressSnapshot: unknown;
+  productAmount: string | null;
+  sellerDiscountAmount: string | null;
+  adminDiscountAmount: string | null;
+  shippingFee: string | null;
+  shippingDiscountAmount: string | null;
+  customerPaidAmount: string | null;
+  distanceKm: number | null;
   createdAt: Date;
   updatedAt: Date;
   items?: SerializedOrderItem[];
@@ -103,6 +127,11 @@ type OrderWithRelations = Prisma.OrderGetPayload<{
 
 type OrderRow = Prisma.OrderGetPayload<Record<string, never>>;
 
+function safeDecimal(v: unknown): string | null {
+  if (v == null) return null;
+  return serializeDecimal(v as Prisma.Decimal | string | number);
+}
+
 function serializeOrder(o: OrderRow | OrderWithRelations): SerializedOrder {
   const base: SerializedOrder = {
     id: o.id,
@@ -115,6 +144,13 @@ function serializeOrder(o: OrderRow | OrderWithRelations): SerializedOrder {
     subtotal: serializeDecimal(o.subtotal),
     totalAmount: serializeDecimal(o.totalAmount),
     shippingAddressSnapshot: o.shippingAddressSnapshot,
+    productAmount: safeDecimal((o as Record<string, unknown>).productAmount),
+    sellerDiscountAmount: safeDecimal((o as Record<string, unknown>).sellerDiscountAmount),
+    adminDiscountAmount: safeDecimal((o as Record<string, unknown>).adminDiscountAmount),
+    shippingFee: safeDecimal((o as Record<string, unknown>).shippingFee),
+    shippingDiscountAmount: safeDecimal((o as Record<string, unknown>).shippingDiscountAmount),
+    customerPaidAmount: safeDecimal((o as Record<string, unknown>).customerPaidAmount),
+    distanceKm: (o as Record<string, unknown>).distanceKm as number | null,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
   };
@@ -141,7 +177,12 @@ function generateOrderCode(): string {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly financeService: FinanceService,
+    private readonly feeService: FeeService,
+    private readonly shippingService: ShippingService,
+  ) {}
 
   // ── Public API: create orders from a successful payment ────────────
   async createOrdersFromPayment(paymentId: string): Promise<SerializedOrder[]> {
@@ -162,33 +203,51 @@ export class OrdersService {
       throw new BadRequestException('Payment has no items snapshot');
     }
 
-    const checkoutGroupId = payment.id; // stable group id = payment id
+    const checkoutGroupId = payment.id;
+    const distanceKm = snapshot.distanceKm ?? null;
 
-    // Group items by shopId (fallback: all in one shop from snapshot)
-    const shopGroups = new Map<string, { items: SnapshotItem[]; subtotal: string }>();
+    // Group items by shopId
+    const shopGroups = new Map<string, { items: SnapshotItem[]; subtotal: string; shopMeta: SnapshotShop }>();
     for (const shopMeta of snapshot.shops) {
       const shopItems = snapshot.items.filter((i) => i.shopId === shopMeta.shopId);
-      shopGroups.set(shopMeta.shopId, { items: shopItems, subtotal: shopMeta.subtotal });
+      shopGroups.set(shopMeta.shopId, { items: shopItems, subtotal: shopMeta.subtotal, shopMeta });
     }
-    // Fallback: if snapshot has no shops array, group by item shopId
     if (shopGroups.size === 0) {
       for (const item of snapshot.items) {
         const existing = shopGroups.get(item.shopId);
         if (existing) {
           existing.items.push(item);
         } else {
-          shopGroups.set(item.shopId, { items: [item], subtotal: item.lineTotal });
+          shopGroups.set(item.shopId, {
+            items: [item],
+            subtotal: item.lineTotal,
+            shopMeta: { shopId: item.shopId, shopName: '', subtotal: item.lineTotal, itemIds: [] },
+          });
         }
       }
     }
 
-    // Atomic: create orders + deduct inventory + clear cart in a transaction
+    // Calculate platform fee rate
+    const feeRate = this.feeService.feeRate();
+
+    // Atomic: create orders + finance + deduct inventory + clear cart
     const tx = this.prisma as unknown as PrismaClient;
     const createdOrders = await tx.$transaction(async (client) => {
       const orders: SerializedOrder[] = [];
+
       for (const [shopId, group] of shopGroups) {
         const orderId = this.newId();
         const orderCode = generateOrderCode();
+
+        // Phase 7: compute per-shop finance from snapshot
+        const shopProductAmount = new Prisma.Decimal(group.subtotal);
+        const shopSellerDiscount = new Prisma.Decimal(group.shopMeta.sellerDiscount ?? '0.00');
+        const shopGross = shopProductAmount.minus(shopSellerDiscount);
+        const shopPlatformFee = shopGross.mul(feeRate);
+        const shopSellerAmount = shopGross.minus(shopPlatformFee);
+        const shopShippingFee = new Prisma.Decimal(group.shopMeta.shippingFee ?? '30000');
+        const shopShippingDiscount = new Prisma.Decimal(group.shopMeta.shippingDiscount ?? '0.00');
+        const shopCustomerPaid = new Prisma.Decimal(group.shopMeta.customerPaid ?? group.subtotal);
 
         const order = await client.order.create({
           data: {
@@ -199,9 +258,17 @@ export class OrdersService {
             paymentId: payment.id,
             checkoutGroupId,
             status: 'PREPARING',
-            subtotal: new Prisma.Decimal(group.subtotal),
-            totalAmount: new Prisma.Decimal(group.subtotal),
-            shippingAddressSnapshot: Prisma.JsonNull, // Phase 5: no address module yet
+            subtotal: shopProductAmount,
+            totalAmount: shopCustomerPaid,
+            shippingAddressSnapshot: Prisma.JsonNull,
+            // Phase 7 finance snapshot
+            productAmount: shopProductAmount,
+            sellerDiscountAmount: shopSellerDiscount,
+            adminDiscountAmount: new Prisma.Decimal(snapshot.adminDiscountAmount ?? '0.00').div(shopGroups.size),
+            shippingFee: shopShippingFee,
+            shippingDiscountAmount: shopShippingDiscount,
+            customerPaidAmount: shopCustomerPaid,
+            distanceKm,
           },
         });
 
@@ -231,6 +298,35 @@ export class OrdersService {
           },
         });
 
+        // Phase 7: Platform fee record
+        if (shopPlatformFee.gt(0)) {
+          await client.platformFee.create({
+            data: {
+              id: this.newId(),
+              orderId,
+              shopId,
+              feeRate,
+              feeAmount: shopPlatformFee,
+              calculationBase: shopGross,
+            },
+          });
+        }
+
+        // Phase 7: Seller settlement record
+        await client.sellerSettlement.create({
+          data: {
+            id: this.newId(),
+            shopId,
+            orderId,
+            grossAmount: shopGross,
+            sellerDiscount: shopSellerDiscount,
+            adminDiscount: new Prisma.Decimal(snapshot.adminDiscountAmount ?? '0.00').div(shopGroups.size),
+            platformFee: shopPlatformFee,
+            sellerAmount: shopSellerAmount,
+            status: 'PENDING',
+          },
+        });
+
         orders.push(serializeOrder(order));
       }
 
@@ -257,6 +353,33 @@ export class OrdersService {
 
       return orders;
     });
+
+    // Phase 7: Create financial transactions (outside transaction for idempotency via unique constraint)
+    // Per-order finance records — each Order row has its own immutable snapshot.
+
+    // Create financial transaction records per order
+    for (const order of createdOrders) {
+      const orderId = order.id;
+      const oProductAmount = new Prisma.Decimal(order.productAmount ?? '0');
+      const oSellerDiscount = new Prisma.Decimal(order.sellerDiscountAmount ?? '0');
+      const oAdminDiscount = new Prisma.Decimal(order.adminDiscountAmount ?? '0');
+      const oShippingFee = new Prisma.Decimal(order.shippingFee ?? '30000');
+      const oShippingDiscount = new Prisma.Decimal(order.shippingDiscountAmount ?? '0');
+      const oCustomerPaid = new Prisma.Decimal(order.customerPaidAmount ?? '0');
+      const oPlatformFee = oProductAmount.minus(oSellerDiscount).mul(feeRate);
+
+      await this.financeService.financialTxnsForShop({
+        paymentId,
+        orderId,
+        productAmount: oProductAmount,
+        sellerDiscount: oSellerDiscount,
+        adminDiscount: oAdminDiscount,
+        shippingFee: oShippingFee,
+        shippingDiscount: oShippingDiscount,
+        customerPaid: oCustomerPaid,
+        platformFee: oPlatformFee,
+      });
+    }
 
     return createdOrders;
   }
@@ -349,6 +472,15 @@ export class OrdersService {
     }
     requireValidTransition(order.status, toStatus);
     await this.updateOrderStatus(orderId, toStatus, sellerId);
+
+    // Phase 7: When DELIVERED, update settlement status to READY
+    if (toStatus === 'DELIVERED') {
+      await this.prisma.sellerSettlement.updateMany({
+        where: { orderId, status: 'PENDING' },
+        data: { status: 'READY' },
+      });
+    }
+
     return this.loadOrderAndSerialize(orderId);
   }
 

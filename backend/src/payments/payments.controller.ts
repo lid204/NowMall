@@ -22,8 +22,8 @@ export class PaymentsController {
   /** Create a Payment (PENDING) + VNPAY sandbox redirect URL. */
   @Post('vnpay/create')
   create(@CurrentUser() user: AuthUserPayload, @Body() dto: CreateVnpayPaymentDto, req: Request) {
-    void req; // ip is normalized server-side in VnpayService for sandbox dev
-    return this.paymentsService.createVnpayPayment(user.userId, dto.itemIds);
+    void req;
+    return this.paymentsService.createVnpayPayment(user.userId, dto.itemIds, dto.promotionCode);
   }
 
   @Get()

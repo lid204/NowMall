@@ -1,16 +1,20 @@
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { AdminDashboardModule } from './admin-dashboard/admin-dashboard.module.js';
+import { AdminFinanceModule } from './admin-finance/admin-finance.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CartModule } from './cart/cart.module.js';
 import { CategoriesModule } from './categories/categories.module.js';
 import { CheckoutModule } from './checkout/checkout.module.js';
+import { FinanceModule } from './finance/finance.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { SellerAnalyticsModule } from './seller-analytics/seller-analytics.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductsModule } from './products/products.module.js';
+import { ShippingModule } from './shipping/shipping.module.js';
 import { ShopsModule } from './shops/shops.module.js';
 import { UsersModule } from './users/users.module.js';
 
@@ -28,6 +32,10 @@ import { UsersModule } from './users/users.module.js';
     PaymentsModule,
     OrdersModule,
     SellerAnalyticsModule,
+    ShippingModule,
+    FinanceModule,
+    AdminFinanceModule,
+    AdminDashboardModule,
   ],
   controllers: [AppController],
   providers: [AppService],

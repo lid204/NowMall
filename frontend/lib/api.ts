@@ -456,4 +456,73 @@ export const sellerAnalyticsApi = {
     authed<SellerAnalyticsResponse>(`/seller/analytics${toQuery(params as unknown as QueryParams)}`),
 };
 
+// ── Phase 7: Admin finance + dashboard ──────────────────────────────
+export interface AdminDashboardStats {
+  counts: { users: number; sellers: number; shops: number; products: number; orders: number; totalInventory: number };
+  byStatus: Record<string, number>;
+  recentOrders: { id: string; orderCode: string; status: string; totalAmount: string; shopName: string | null; createdAt: string }[];
+}
+
+export interface AdminFinanceOverview {
+  period: { from: string; to: string; preset: string };
+  counts: { users: number; sellers: number; shops: number; products: number; orders: number; ordersSuccess: number };
+  finance: {
+    grossProductAmount: string; customerPaid: string; platformFee: string;
+    sellerSettlement: string; adminExpense: string; shippingSubsidy: string;
+  };
+  transactionsByType: Record<string, { sum: string; count: number }>;
+  settlementsByStatus: Record<string, number>;
+  financeCounts: { financeTxns: number; fees: number; settlements: number };
+  series: { date: string; revenue: string }[];
+}
+
+export interface FinancialTransaction {
+  id: string; paymentId: string; orderId: string; type: string; amount: string;
+  status: string; reference: string | null; createdAt: string;
+}
+
+export interface PlatformFeeRow {
+  id: string; orderId: string; shopId: string; feeRate: string; feeAmount: string;
+  calculationBase: string; createdAt: string;
+}
+
+export interface SellerSettlement {
+  id: string; shopId: string; orderId: string; grossAmount: string; sellerDiscount: string;
+  adminDiscount: string; platformFee: string; sellerAmount: string; status: string; createdAt: string;
+}
+
+export interface PromotionRow {
+  id: string; code: string; name: string; discountType: string; discountValue: string;
+  maxDiscount: string | null; minOrderAmount: string | null; discountBearer: string;
+  scope: string; shopId: string | null; status: string; startAt: string | null;
+  endAt: string | null; usageLimit: number | null; usageCount: number; isFreeship: boolean;
+  createdAt: string;
+}
+
+export interface OrderFinanceDetail {
+  order: Order;
+  transactions: FinancialTransaction[];
+  platformFee: PlatformFeeRow | null;
+  settlement: SellerSettlement | null;
+  reconciliation: { sumTxnAmount: string };
+}
+
+export const adminDashboardApi = {
+  stats: () => authed<AdminDashboardStats>('/admin/dashboard/stats'),
+};
+
+export const adminFinanceApi = {
+  overview: (params: { period?: string; from?: string; to?: string } = {}) =>
+    authed<AdminFinanceOverview>(`/admin/finance/overview${toQuery(params as unknown as QueryParams)}`),
+  transactions: (params: { page?: number; limit?: number; type?: string } = {}) =>
+    authed<Paged<FinancialTransaction>>(`/admin/finance/transactions${toQuery(params as unknown as QueryParams)}`),
+  fees: (params: { page?: number; limit?: number } = {}) =>
+    authed<Paged<PlatformFeeRow>>(`/admin/finance/fees${toQuery(params as unknown as QueryParams)}`),
+  settlements: (params: { page?: number; limit?: number; status?: string } = {}) =>
+    authed<Paged<SellerSettlement>>(`/admin/finance/settlements${toQuery(params as unknown as QueryParams)}`),
+  settle: (id: string) =>
+    authed<SellerSettlement>(`/admin/finance/settlements/${id}/settle`, { method: 'PATCH', body: '{}' }),
+  orderFinance: (id: string) => authed<OrderFinanceDetail>(`/admin/finance/orders/${id}`),
+};
+
 export { API_URL };

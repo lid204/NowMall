@@ -58,6 +58,12 @@ export function SiteNav() {
         )}
         {!loading && user?.role === "ADMIN" && (
           <>
+            <Link href="/admin/dashboard" className={linkClass(pathname.startsWith("/admin/dashboard"))}>
+              Dashboard
+            </Link>
+            <Link href="/admin/finance" className={linkClass(pathname.startsWith("/admin/finance"))}>
+              Tài chính
+            </Link>
             <Link href="/admin/categories" className={linkClass(pathname.startsWith("/admin/categories"))}>
               Categories
             </Link>

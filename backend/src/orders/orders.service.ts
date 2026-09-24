@@ -192,17 +192,12 @@ export class OrdersService {
       throw new BadRequestException('Cannot create orders for non-SUCCESS payment');
     }
 
-    // Idempotent: if orders already exist for this payment, return them.
-    const existing = await this.prisma.order.findMany({ where: { paymentId } });
-    if (existing.length > 0) {
-      return existing.map(serializeOrder);
-    }
-
     const snapshot = payment.itemsSnapshot as PaymentSnapshot | null;
     if (snapshot == null || !Array.isArray(snapshot.items) || snapshot.items.length === 0) {
       throw new BadRequestException('Payment has no items snapshot');
     }
 
+    // Always group from snapshot for idempotent repair.
     const checkoutGroupId = payment.id;
     const distanceKm = snapshot.distanceKm ?? null;
 
@@ -229,6 +224,36 @@ export class OrdersService {
 
     // Calculate platform fee rate
     const feeRate = this.feeService.feeRate();
+
+    // Idempotent: if orders already exist for this payment, ensure finance completeness and return them.
+    const existingOrders = await this.prisma.order.findMany({ where: { paymentId } });
+    if (existingOrders.length > 0) {
+      const txClient = this.prisma as unknown as PrismaClient;
+      await txClient.$transaction(async (client) => {
+        for (const o of existingOrders) {
+          const group = shopGroups.get(o.shopId);
+          if (group == null) continue;
+          await this.financeService.ensureFinanceForExistingOrder(
+            {
+              paymentId,
+              orderId: o.id,
+              shopId: o.shopId,
+              snapshot: {
+                productAmount: group.subtotal,
+                sellerDiscountAmount: group.shopMeta.sellerDiscount ?? '0.00',
+                adminDiscountAmount: snapshot.adminDiscountAmount ?? '0.00',
+                shippingFee: group.shopMeta.shippingFee ?? '30000',
+                shippingDiscountAmount: group.shopMeta.shippingDiscount ?? '0.00',
+                customerPaidAmount: group.shopMeta.customerPaid ?? group.subtotal,
+              },
+              feeRate,
+            },
+            client,
+          );
+        }
+      });
+      return existingOrders.map(serializeOrder);
+    }
 
     // Atomic: create orders + finance + deduct inventory + clear cart
     const tx = this.prisma as unknown as PrismaClient;
@@ -327,6 +352,22 @@ export class OrdersService {
           },
         });
 
+        // Phase 7: Financial transaction records (inside same transaction for atomicity)
+        await this.financeService.financialTxnsForShop(
+          {
+            paymentId,
+            orderId,
+            productAmount: shopProductAmount,
+            sellerDiscount: shopSellerDiscount,
+            adminDiscount: new Prisma.Decimal(snapshot.adminDiscountAmount ?? '0.00').div(shopGroups.size),
+            shippingFee: shopShippingFee,
+            shippingDiscount: shopShippingDiscount,
+            customerPaid: shopCustomerPaid,
+            platformFee: shopPlatformFee,
+          },
+          client,
+        );
+
         orders.push(serializeOrder(order));
       }
 
@@ -353,33 +394,6 @@ export class OrdersService {
 
       return orders;
     });
-
-    // Phase 7: Create financial transactions (outside transaction for idempotency via unique constraint)
-    // Per-order finance records — each Order row has its own immutable snapshot.
-
-    // Create financial transaction records per order
-    for (const order of createdOrders) {
-      const orderId = order.id;
-      const oProductAmount = new Prisma.Decimal(order.productAmount ?? '0');
-      const oSellerDiscount = new Prisma.Decimal(order.sellerDiscountAmount ?? '0');
-      const oAdminDiscount = new Prisma.Decimal(order.adminDiscountAmount ?? '0');
-      const oShippingFee = new Prisma.Decimal(order.shippingFee ?? '30000');
-      const oShippingDiscount = new Prisma.Decimal(order.shippingDiscountAmount ?? '0');
-      const oCustomerPaid = new Prisma.Decimal(order.customerPaidAmount ?? '0');
-      const oPlatformFee = oProductAmount.minus(oSellerDiscount).mul(feeRate);
-
-      await this.financeService.financialTxnsForShop({
-        paymentId,
-        orderId,
-        productAmount: oProductAmount,
-        sellerDiscount: oSellerDiscount,
-        adminDiscount: oAdminDiscount,
-        shippingFee: oShippingFee,
-        shippingDiscount: oShippingDiscount,
-        customerPaid: oCustomerPaid,
-        platformFee: oPlatformFee,
-      });
-    }
 
     return createdOrders;
   }

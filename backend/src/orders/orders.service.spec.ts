@@ -82,9 +82,13 @@ function makeTx() {
     inventory: { findUnique: vi.fn(), update: vi.fn() },
     cart: { findUnique: vi.fn() },
     cartItem: { deleteMany: vi.fn() },
-    platformFee: { create: vi.fn() },
-    sellerSettlement: { create: vi.fn() },
-    financialTransaction: { create: vi.fn() },
+    platformFee: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
+    sellerSettlement: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
+    financialTransaction: {
+      create: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
+      count: vi.fn().mockResolvedValue(0),
+    },
   };
 }
 
@@ -100,14 +104,22 @@ function makePrisma() {
     },
     orderItem: { create: vi.fn() },
     orderStatusHistory: { create: vi.fn() },
-    platformFee: { create: vi.fn() },
-    sellerSettlement: { create: vi.fn() },
+    platformFee: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
+    sellerSettlement: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
+    financialTransaction: {
+      create: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
+      count: vi.fn().mockResolvedValue(0),
+    },
     $transaction: vi.fn(),
   };
 }
 
 function makeFinanceService() {
-  return { financialTxnsForShop: vi.fn().mockResolvedValue(undefined) };
+  return {
+    financialTxnsForShop: vi.fn().mockResolvedValue(undefined),
+    ensureFinanceForExistingOrder: vi.fn().mockResolvedValue(undefined),
+  };
 }
 
 function makeFeeService() {
@@ -153,18 +165,56 @@ describe('OrdersService', () => {
     expect(tx.orderItem.create).toHaveBeenCalledTimes(2);
     expect(tx.orderStatusHistory.create).toHaveBeenCalledTimes(2);
     expect(tx.inventory.update).toHaveBeenCalledTimes(2);
+    expect(financeService.financialTxnsForShop).toHaveBeenCalledTimes(2);
   });
 
-  it('is idempotent — returns existing orders on second call', async () => {
+  it('is idempotent — returns existing orders on second call without duplicate finance', async () => {
     prisma.payment.findUnique.mockResolvedValue(makePayment());
     prisma.order.findMany.mockResolvedValue([
       makeOrder({ id: 'existing-o1', shopId: 'shop1' }),
       makeOrder({ id: 'existing-o2', shopId: 'shop2' }),
     ]);
 
+    const tx = makeTx();
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
     const orders = await service.createOrdersFromPayment('pay1');
     expect(orders).toHaveLength(2);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.order.create ?? tx.order.create).not.toHaveBeenCalled();
+    expect(financeService.ensureFinanceForExistingOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('repairs missing finance when orders exist but finance is incomplete', async () => {
+    prisma.payment.findUnique.mockResolvedValue(makePayment());
+    prisma.order.findMany.mockResolvedValue([
+      makeOrder({ id: 'existing-o1', shopId: 'shop1' }),
+      makeOrder({ id: 'existing-o2', shopId: 'shop2' }),
+    ]);
+
+    financeService.ensureFinanceForExistingOrder.mockResolvedValue(undefined);
+    const tx = makeTx();
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    const orders = await service.createOrdersFromPayment('pay1');
+    expect(orders).toHaveLength(2);
+    expect(financeService.ensureFinanceForExistingOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not duplicate PlatformFee or SellerSettlement on repeated payment success', async () => {
+    prisma.payment.findUnique.mockResolvedValue(makePayment());
+    prisma.order.findMany.mockResolvedValue([
+      makeOrder({ id: 'existing-o1', shopId: 'shop1' }),
+      makeOrder({ id: 'existing-o2', shopId: 'shop2' }),
+    ]);
+
+    const tx = makeTx();
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    const orders = await service.createOrdersFromPayment('pay1');
+    expect(orders).toHaveLength(2);
+    expect(tx.platformFee.upsert).not.toHaveBeenCalled();
+    expect(tx.sellerSettlement.upsert).not.toHaveBeenCalled();
+    expect(financeService.ensureFinanceForExistingOrder).toHaveBeenCalledTimes(2);
   });
 
   it('throws for non-SUCCESS payment', async () => {

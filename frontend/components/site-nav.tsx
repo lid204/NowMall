@@ -39,6 +39,9 @@ export function SiteNav() {
         )}
         {!loading && user?.role === "SELLER" && (
           <>
+            <Link href="/seller/dashboard" className={linkClass(pathname.startsWith("/seller/dashboard"))}>
+              Dashboard
+            </Link>
             <Link href="/seller/shop" className={linkClass(pathname.startsWith("/seller/shop"))}>
               Shop của tôi
             </Link>

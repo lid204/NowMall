@@ -7,6 +7,7 @@ import { CategoriesModule } from './categories/categories.module.js';
 import { CheckoutModule } from './checkout/checkout.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OrdersModule } from './orders/orders.module.js';
+import { SellerAnalyticsModule } from './seller-analytics/seller-analytics.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductsModule } from './products/products.module.js';
@@ -26,6 +27,7 @@ import { UsersModule } from './users/users.module.js';
     CheckoutModule,
     PaymentsModule,
     OrdersModule,
+    SellerAnalyticsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

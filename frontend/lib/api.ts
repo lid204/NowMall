@@ -434,4 +434,26 @@ export const adminOrdersApi = {
   get: (id: string) => authed<Order>(`/admin/orders/${id}`),
 };
 
+// ── Phase 6: seller analytics ───────────────────────────────────────
+export interface SellerAnalyticsResponse {
+  shop: { id: string; name: string; slug: string };
+  period: { from: string; to: string; preset: string };
+  revenue: { total: string; series?: { date: string; revenue: string }[] };
+  orders: { total: number; byStatus: Record<string, number> };
+  products: {
+    total: number;
+    inventory: {
+      totalQuantity: number;
+      lowStock: number;
+      lowStockItems: { productId: string; name: string; quantity: number }[];
+    };
+  };
+  topProducts: { productId: string; productName: string; quantitySold: number; revenue: string }[];
+}
+
+export const sellerAnalyticsApi = {
+  get: (params: { period?: string; from?: string; to?: string } = {}) =>
+    authed<SellerAnalyticsResponse>(`/seller/analytics${toQuery(params as unknown as QueryParams)}`),
+};
+
 export { API_URL };

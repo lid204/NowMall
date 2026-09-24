@@ -525,4 +525,127 @@ export const adminFinanceApi = {
   orderFinance: (id: string) => authed<OrderFinanceDetail>(`/admin/finance/orders/${id}`),
 };
 
+// ── Phase 8: reviews / returns / refunds ─────────────────────────────
+export interface Review {
+  id: string;
+  userId: string;
+  productId: string;
+  orderId: string;
+  orderItemId: string;
+  rating: number;
+  content: string | null;
+  createdAt: string;
+  product?: { id: string; name: string; slug: string } | null;
+  user?: { id: string; fullName: string } | null;
+  order?: { id: string; orderCode: string; status: string } | null;
+}
+
+export type ReturnStatus =
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'RECEIVED'
+  | 'REFUNDING'
+  | 'COMPLETED';
+
+export interface ReturnItem {
+  id: string;
+  returnId: string;
+  orderItemId: string;
+  quantity: number;
+  createdAt: string;
+  orderItem?: { id: string; productName: string; unitPrice: string; quantity: number } | null;
+}
+
+export interface ReturnHistoryEntry {
+  id: string;
+  returnId: string;
+  fromStatus: ReturnStatus | null;
+  toStatus: ReturnStatus;
+  changedByUserId: string | null;
+  createdAt: string;
+}
+
+export interface ShopReturn {
+  id: string;
+  userId: string;
+  orderId: string;
+  shopId: string;
+  reason: string;
+  status: ReturnStatus;
+  createdAt: string;
+  updatedAt: string;
+  items?: ReturnItem[];
+  history?: ReturnHistoryEntry[];
+  order?: { id: string; orderCode: string; status: string } | null;
+  shop?: { id: string; name: string; slug: string } | null;
+  user?: { id: string; fullName: string; email: string } | null;
+  refund?: { id: string; amount: string; status: string } | null;
+}
+
+export type RefundStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+
+export interface Refund {
+  id: string;
+  returnId: string;
+  orderId: string;
+  paymentId: string;
+  amount: string;
+  status: RefundStatus;
+  reason: string | null;
+  processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  order?: { id: string; orderCode: string; status: string } | null;
+  return?: { id: string; status: string; reason: string } | null;
+}
+
+export const reviewsApi = {
+  create: (data: { productId: string; orderItemId: string; rating: number; content?: string }) =>
+    authed<Review>('/reviews', { method: 'POST', body: JSON.stringify(data) }),
+  my: (params: { page?: number; limit?: number } = {}) =>
+    authed<Paged<Review>>(`/reviews/my${toQuery(params as unknown as QueryParams)}`),
+  productReviews: (productId: string, params: { page?: number; limit?: number } = {}) =>
+    request<Paged<Review>>(`/reviews/product/${productId}${toQuery(params as unknown as QueryParams)}`),
+  productSummary: (productId: string) =>
+    request<{ average: string; count: number }>(`/reviews/product/${productId}/summary`),
+};
+
+export const returnsApi = {
+  create: (data: { orderId: string; items: { orderItemId: string; quantity: number }[]; reason: string }) =>
+    authed<ShopReturn>('/returns', { method: 'POST', body: JSON.stringify(data) }),
+  my: (params: { status?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<ShopReturn>>(`/returns/my${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<ShopReturn>(`/returns/${id}`),
+  cancel: (id: string) =>
+    authed<ShopReturn>(`/returns/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+};
+
+export const sellerReturnsApi = {
+  list: (params: { status?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<ShopReturn>>(`/seller/returns${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<ShopReturn>(`/seller/returns/${id}`),
+  approve: (id: string) =>
+    authed<ShopReturn>(`/seller/returns/${id}/approve`, { method: 'PATCH', body: '{}' }),
+  reject: (id: string) =>
+    authed<ShopReturn>(`/seller/returns/${id}/reject`, { method: 'PATCH', body: '{}' }),
+  received: (id: string) =>
+    authed<ShopReturn>(`/seller/returns/${id}/received`, { method: 'PATCH', body: '{}' }),
+};
+
+export const adminReturnsApi = {
+  list: (params: { status?: string; shopId?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<ShopReturn>>(`/admin/returns${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<ShopReturn>(`/admin/returns/${id}`),
+  complete: (id: string) =>
+    authed<ShopReturn>(`/admin/returns/${id}/complete`, { method: 'PATCH', body: '{}' }),
+};
+
+export const adminRefundsApi = {
+  list: (params: { status?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<Refund>>(`/admin/refunds${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<Refund>(`/admin/refunds/${id}`),
+};
+
 export { API_URL };

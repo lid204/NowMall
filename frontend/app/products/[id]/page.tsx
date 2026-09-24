@@ -4,7 +4,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { cartApi, catalogApi, type Product } from "../../../lib/api";
+import { cartApi, catalogApi, reviewsApi, type Product, type Review } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
 
 function fmtPrice(price: string): string {
@@ -172,6 +172,86 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
           {addMsg != null && <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{addMsg}</p>}
         </div>
       </div>
+
+      <ProductReviewsSection productId={id} />
     </div>
+  );
+}
+
+function ProductReviewsSection({ productId }: { productId: string }) {
+  const [avg, setAvg] = useState("0.00");
+  const [cnt, setCnt] = useState(0);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+
+  useEffect(() => {
+    void reviewsApi
+      .productSummary(productId)
+      .then((r) => {
+        setAvg(r.average);
+        setCnt(r.count);
+      })
+      .catch(() => {});
+    setLoading(true);
+    void reviewsApi
+      .productReviews(productId, { page: 1, limit: 10 })
+      .then((r) => {
+        setReviews(r.data);
+        setPage(1);
+        setHasMore(r.data.length === 10 && (r.meta.total ?? 0) > 10);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [productId]);
+
+  const loadMore = () => {
+    const next = page + 1;
+    void reviewsApi.productReviews(productId, { page: next, limit: 10 }).then((r) => {
+      setReviews((p) => [...p, ...r.data]);
+      setPage(next);
+      setHasMore(r.data.length === 10 && (r.meta.total ?? 0) > next * 10);
+    });
+  };
+
+  return (
+    <section className="mt-10">
+      <h2 className="text-lg font-semibold">Đánh giá ({cnt})</h2>
+      <p className="text-sm text-zinc-500">
+        Điểm trung bình: {avg} / 5{cnt > 0 ? ` — ${cnt} lượt đánh giá` : ""}
+      </p>
+      {loading ? (
+        <p className="mt-3 text-sm text-zinc-500">Đang tải đánh giá...</p>
+      ) : reviews.length === 0 ? (
+        <p className="mt-3 text-sm text-zinc-500">Chưa có đánh giá nào.</p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-2">
+            {reviews.map((r) => (
+              <li
+                key={r.id}
+                className="rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950"
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="font-medium">{r.user?.fullName ?? "Người dùng"}</span>
+                  <span className="text-amber-500">{"★".repeat(r.rating)}</span>
+                  <span className="text-zinc-400">{"☆".repeat(5 - r.rating)}</span>
+                  <span className="text-xs text-zinc-500">
+                    {new Date(r.createdAt).toLocaleDateString("vi-VN")}
+                  </span>
+                </div>
+                {r.content && <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">{r.content}</p>}
+              </li>
+            ))}
+          </ul>
+          {hasMore && (
+            <button type="button" onClick={loadMore} className="mt-3 text-sm underline text-zinc-600">
+              Xem thêm
+            </button>
+          )}
+        </>
+      )}
+    </section>
   );
 }

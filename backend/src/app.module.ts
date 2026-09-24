@@ -14,6 +14,9 @@ import { SellerAnalyticsModule } from './seller-analytics/seller-analytics.modul
 import { PaymentsModule } from './payments/payments.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductsModule } from './products/products.module.js';
+import { RefundsModule } from './refunds/refunds.module.js';
+import { ReturnsModule } from './returns/returns.module.js';
+import { ReviewsModule } from './reviews/reviews.module.js';
 import { ShippingModule } from './shipping/shipping.module.js';
 import { ShopsModule } from './shops/shops.module.js';
 import { UsersModule } from './users/users.module.js';
@@ -36,6 +39,9 @@ import { UsersModule } from './users/users.module.js';
     FinanceModule,
     AdminFinanceModule,
     AdminDashboardModule,
+    ReviewsModule,
+    ReturnsModule,
+    RefundsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

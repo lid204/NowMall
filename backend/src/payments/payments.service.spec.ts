@@ -40,6 +40,10 @@ function makeCheckout(summary: Record<string, unknown> = {}) {
   };
 }
 
+function makeOrdersService() {
+  return { createOrdersFromPayment: vi.fn().mockResolvedValue([]) };
+}
+
 describe('PaymentsService', () => {
   let prisma: ReturnType<typeof makePrisma>;
   let checkout: ReturnType<typeof makeCheckout>;
@@ -49,6 +53,7 @@ describe('PaymentsService', () => {
     verifyAmount: ReturnType<typeof vi.fn>;
     verifyTxnRef: ReturnType<typeof vi.fn>;
   };
+  let ordersService: ReturnType<typeof makeOrdersService>;
   let service: PaymentsService;
 
   beforeEach(() => {
@@ -60,7 +65,8 @@ describe('PaymentsService', () => {
       verifyAmount: vi.fn().mockReturnValue(true),
       verifyTxnRef: vi.fn().mockReturnValue(true),
     };
-    service = new PaymentsService(prisma as never, checkout as never, vnpay as never);
+    ordersService = makeOrdersService();
+    service = new PaymentsService(prisma as never, checkout as never, vnpay as never, ordersService as never);
     vi.clearAllMocks();
     checkout.prepare.mockResolvedValue({
       items: [],

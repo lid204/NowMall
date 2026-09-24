@@ -49,6 +49,15 @@ enum PaymentTxnStatus {
   FAILED
 }
 
+enum OrderStatus {
+  PREPARING
+  PACKED
+  SHIPPING
+  ARRIVED
+  DELIVERED
+  CANCELLED
+}
+
 // ── user / shop / catalog (Phases 2-3, unchanged except back-relations) ─
 model User {
   id           String   @id @default(cuid())
@@ -62,6 +71,7 @@ model User {
   shop         Shop?
   cart         Cart?
   payments     Payment[]
+  orders       Order[]
 
   @@map("users")
 }
@@ -78,6 +88,7 @@ model Shop {
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
   products    Product[]
+  orders      Order[]
 
   @@index([status])
   @@map("shops")
@@ -190,6 +201,7 @@ model Payment {
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
   transactions    PaymentTransaction[]
+  orders          Order[]
 
   @@index([userId, status])
   @@index([vnpTxnRef])
@@ -214,4 +226,60 @@ model PaymentTransaction {
 
   @@index([paymentId])
   @@map("payment_transactions")
+}
+
+// ── orders (Phase 5) ───────────────────────────────────────────────────
+model Order {
+  id                      String               @id @default(cuid()) @db.VarChar(50)
+  orderCode               String               @unique @db.VarChar(30)
+  userId                  String               @db.VarChar(50)
+  user                    User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  shopId                  String               @db.VarChar(50)
+  shop                    Shop                 @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  paymentId               String               @db.VarChar(50)
+  payment                 Payment              @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  checkoutGroupId         String               @db.VarChar(50)
+  status                  OrderStatus          @default(PREPARING)
+  subtotal                Decimal              @db.Decimal(12, 2)
+  totalAmount             Decimal              @db.Decimal(12, 2)
+  shippingAddressSnapshot Json?
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
+  items                   OrderItem[]
+  statusHistory           OrderStatusHistory[]
+
+  @@unique([paymentId, shopId])
+  @@index([checkoutGroupId])
+  @@index([userId, status])
+  @@index([shopId, status])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String   @id @default(cuid()) @db.VarChar(50)
+  orderId     String   @db.VarChar(50)
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String   @db.VarChar(50)
+  productName String   @db.VarChar(300)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  quantity    Int
+  subtotal    Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id              String       @id @default(cuid()) @db.VarChar(50)
+  orderId         String       @db.VarChar(50)
+  order           Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus      OrderStatus?
+  toStatus        OrderStatus
+  changedByUserId String?      @db.VarChar(50)
+  createdAt       DateTime     @default(now())
+
+  @@index([orderId])
+  @@map("order_status_history")
 }

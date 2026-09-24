@@ -1,13 +1,16 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  forwardRef,
 } from '@nestjs/common';
 import type { Payment, PaymentTransaction } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { serializeDecimal } from '../common/serializers.js';
 import { CheckoutService } from '../checkout/checkout.service.js';
+import { OrdersService } from '../orders/orders.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { VnpayService } from './vnpay.service.js';
 
@@ -28,6 +31,8 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly checkoutService: CheckoutService,
     private readonly vnpay: VnpayService,
+    @Inject(forwardRef(() => OrdersService))
+    private readonly ordersService?: OrdersService | null,
   ) {}
 
   async createVnpayPayment(userId: string, itemIds?: string[]): Promise<CreateVnpayPaymentResult> {
@@ -181,6 +186,10 @@ export class PaymentsService {
 
     // If payment already reached a terminal state, keep it (idempotent return).
     if (payment.status === 'SUCCESS' || payment.status === 'FAILED' || payment.status === 'CANCELLED') {
+      // Phase 5: ensure orders exist (idempotent — createOrdersFromPayment handles duplicates)
+      if (nextStatus === 'SUCCESS') {
+        await this.ordersService?.createOrdersFromPayment(payment.id);
+      }
       return serialize(payment);
     }
 
@@ -188,6 +197,12 @@ export class PaymentsService {
       where: { id: payment.id },
       data: { status: nextStatus },
     });
+
+    // Phase 5: create orders from successful payment snapshot
+    if (nextStatus === 'SUCCESS') {
+      await this.ordersService?.createOrdersFromPayment(updated.id);
+    }
+
     return serialize(updated);
   }
 

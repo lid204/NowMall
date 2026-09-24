@@ -367,4 +367,71 @@ export const paymentsApi = {
     request<Payment>(`/payments/vnpay/return${toQuery(query as unknown as QueryParams)}`),
 };
 
+// ── Phase 5: orders ─────────────────────────────────────
+export type OrderStatus = 'PREPARING' | 'PACKED' | 'SHIPPING' | 'ARRIVED' | 'DELIVERED' | 'CANCELLED';
+
+export interface OrderItem {
+  id: string;
+  orderId: string;
+  productId: string;
+  productName: string;
+  unitPrice: string;
+  quantity: number;
+  subtotal: string;
+  createdAt: string;
+}
+
+export interface OrderStatusHistoryEntry {
+  id: string;
+  orderId: string;
+  fromStatus: OrderStatus | null;
+  toStatus: OrderStatus;
+  changedByUserId: string | null;
+  createdAt: string;
+}
+
+export interface Order {
+  id: string;
+  orderCode: string;
+  userId: string;
+  shopId: string;
+  paymentId: string;
+  checkoutGroupId: string;
+  status: OrderStatus;
+  subtotal: string;
+  totalAmount: string;
+  shippingAddressSnapshot: unknown;
+  createdAt: string;
+  updatedAt: string;
+  items?: OrderItem[];
+  statusHistory?: OrderStatusHistoryEntry[];
+  shop?: { id: string; name: string; slug: string } | null;
+  user?: { id: string; fullName: string; email: string } | null;
+}
+
+export const ordersApi = {
+  list: (params: { status?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<Order>>(`/orders${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<Order>(`/orders/${id}`),
+  cancel: (id: string) =>
+    authed<Order>(`/orders/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+};
+
+export const sellerOrdersApi = {
+  list: (params: { status?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<Order>>(`/seller/orders${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<Order>(`/seller/orders/${id}`),
+  updateStatus: (id: string, status: string) =>
+    authed<Order>(`/seller/orders/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+};
+
+export const adminOrdersApi = {
+  list: (params: { status?: string; shopId?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<Order>>(`/admin/orders${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => authed<Order>(`/admin/orders/${id}`),
+};
+
 export { API_URL };

@@ -1,10 +1,10 @@
 import { Module } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module.js';
+import { PassportModule } from '@nestjs/passport';
 import { CartController } from './cart.controller.js';
 import { CartService } from './cart.service.js';
 
 @Module({
-  imports: [AuthModule],
+  imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
   controllers: [CartController],
   providers: [CartService],
   exports: [CartService],

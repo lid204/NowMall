@@ -32,6 +32,11 @@ export function SiteNav() {
             Giỏ hàng
           </Link>
         )}
+        {!loading && user != null && (
+          <Link href="/orders" className={linkClass(pathname.startsWith("/orders"))}>
+            Đơn hàng
+          </Link>
+        )}
         {!loading && user?.role === "SELLER" && (
           <>
             <Link href="/seller/shop" className={linkClass(pathname.startsWith("/seller/shop"))}>
@@ -42,6 +47,9 @@ export function SiteNav() {
             </Link>
             <Link href="/seller/inventory" className={linkClass(pathname.startsWith("/seller/inventory"))}>
               Kho
+            </Link>
+            <Link href="/seller/orders" className={linkClass(pathname.startsWith("/seller/orders"))}>
+              Đơn hàng
             </Link>
           </>
         )}
@@ -58,6 +66,9 @@ export function SiteNav() {
             </Link>
             <Link href="/admin/inventory" className={linkClass(pathname.startsWith("/admin/inventory"))}>
               Kho
+            </Link>
+            <Link href="/admin/orders" className={linkClass(pathname.startsWith("/admin/orders"))}>
+              Đơn hàng
             </Link>
           </>
         )}

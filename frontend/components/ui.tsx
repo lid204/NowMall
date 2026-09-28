@@ -63,9 +63,10 @@ export function buttonClass(
   extra?: string,
 ): string {
   return cn(
-    "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors",
+    "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-all duration-200",
+    "hover:-translate-y-px active:translate-y-0 hover:shadow-sm active:shadow-none",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-zinc-100",
-    "disabled:cursor-not-allowed disabled:opacity-50",
+    "disabled:cursor-not-allowed disabled:opacity-50 disabled:translate-y-0 disabled:shadow-none",
     BUTTON_VARIANTS[variant],
     BUTTON_SIZES[size],
     extra,
@@ -144,7 +145,7 @@ export function Skeleton({ className }: { className?: string }) {
 // ── Form primitives ───────────────────────────────────────────────────
 
 const FIELD_CLASS =
-  "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 " +
+  "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 transition-shadow duration-200 " +
   "focus:border-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 " +
   "disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:text-zinc-500 " +
   "dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:ring-zinc-100/10";
@@ -516,7 +517,7 @@ export function Tabs({
       {items.map((t) => {
         const isActive = t.key === active;
         const cls = cn(
-          "shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
+          "shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-all duration-200",
           isActive
             ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50"
             : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100",
@@ -647,13 +648,13 @@ export function Modal({
       <button
         type="button"
         aria-label="Đóng"
-        className="absolute inset-0 bg-black/40"
+        className="nm-backdrop absolute inset-0 bg-black/40"
         onClick={onClose}
         tabIndex={-1}
       />
       <div
         className={cn(
-          "relative z-10 max-h-[90vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-xl dark:bg-zinc-950 sm:max-w-lg sm:rounded-2xl",
+          "nm-modal relative z-10 max-h-[90vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-xl dark:bg-zinc-950 sm:max-w-lg sm:rounded-2xl",
           className,
         )}
       >
@@ -742,8 +743,8 @@ export function Drawer({
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label={title}>
-      <button type="button" aria-label="Đóng" className="absolute inset-0 bg-black/40" onClick={onClose} tabIndex={-1} />
-      <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl dark:bg-zinc-950">
+      <button type="button" aria-label="Đóng" className="nm-backdrop absolute inset-0 bg-black/40" onClick={onClose} tabIndex={-1} />
+      <div className="nm-drawer absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl dark:bg-zinc-950">
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <span className="font-semibold">{title}</span>
           <button
@@ -797,7 +798,7 @@ export function Dropdown({
       {open && (
         <div
           className={cn(
-            "absolute z-40 mt-2 min-w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-950",
+            "nm-menu absolute z-40 mt-2 min-w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-950",
             align === "end" ? "right-0" : "left-0",
           )}
         >
@@ -876,7 +877,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             className={cn(
-              "pointer-events-auto rounded-lg border px-4 py-3 text-sm shadow-lg",
+              "pointer-events-auto nm-toast rounded-lg border px-4 py-3 text-sm shadow-lg",
               t.tone === "success" &&
                 "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
               t.tone === "error" &&
@@ -965,7 +966,7 @@ export function ProductCard({
   return (
     <Link
       href={href}
-      className="group flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:border-zinc-400 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
+      className="group flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition-all duration-300 hover:-translate-y-1 hover:border-zinc-400 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
     >
       <div className="relative aspect-square overflow-hidden bg-zinc-100 dark:bg-zinc-900">
         {image != null ? (
@@ -973,7 +974,7 @@ export function ProductCard({
           <img
             src={image}
             alt={name}
-            className="h-full w-full object-cover transition-transform group-hover:scale-105"
+            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
             loading="lazy"
           />
         ) : (

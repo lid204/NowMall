@@ -3,6 +3,8 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
 import { SiteNav } from "../components/site-nav";
+import { SiteFooter } from "../components/site-footer";
+import { RouteFade } from "../components/route-fade";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -28,7 +30,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col bg-zinc-50 text-zinc-900 dark:bg-black dark:text-zinc-50">
         <Providers>
           <SiteNav />
-          <main className="flex-1">{children}</main>
+          <main className="flex-1">
+            <RouteFade>{children}</RouteFade>
+          </main>
+          <SiteFooter />
         </Providers>
       </body>
     </html>

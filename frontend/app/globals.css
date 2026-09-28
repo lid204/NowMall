@@ -5,6 +5,13 @@
   --foreground: #171717;
 }
 
+/*
+  NowMall editorial palette overrides:
+  --nm-ink: body text
+  --nm-muted: secondary copy
+  --nm-accent: CTA / highlight (chocolate, not neon — premium, warm)
+  --nm-rule: hairline borders
+*/
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -23,4 +30,161 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Cross-cutting motion system — CSS-only, relies on .nm-reveal + .nm-page.
+   Transform/opacity only → compositor. Respects prefers-reduced-motion. */
+@keyframes nm-hero-ink {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes nm-hero-media {
+  from {
+    opacity: 0;
+    transform: scale(0.99) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes nm-live-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.82);
+  }
+}
+@keyframes nm-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes nm-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes nm-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes nm-drawer-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes nm-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nm-hero-ink {
+  animation: nm-hero-ink 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.nm-hero-media {
+  animation: nm-hero-media 780ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+.nm-live-dot {
+  animation: nm-live-dot 1.6s ease-in-out infinite;
+}
+
+.nm-reveal {
+  transition:
+    opacity 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+.nm-reveal-up {
+  opacity: 0;
+  transform: translateY(18px);
+}
+.nm-reveal-fade {
+  opacity: 0;
+}
+.nm-reveal-scale {
+  opacity: 0;
+  transform: scale(0.97);
+}
+.nm-reveal.is-visible {
+  opacity: 1;
+  transform: none;
+}
+
+.nm-page {
+  animation: nm-page 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nm-menu {
+  animation: nm-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nm-modal {
+  animation: nm-modal-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nm-backdrop {
+  animation: nm-backdrop-in 180ms ease-out;
+}
+.nm-drawer {
+  animation: nm-drawer-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nm-toast {
+  animation: nm-toast-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nm-page {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nm-hero-ink,
+  .nm-hero-media {
+    animation: none !important;
+  }
+  .nm-reveal {
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .nm-page {
+    animation: none !important;
+  }
+  .nm-menu,
+  .nm-modal,
+  .nm-backdrop,
+  .nm-drawer,
+  .nm-toast {
+    animation: none !important;
+  }
+  .nm-live-dot {
+    animation: none !important;
+  }
 }

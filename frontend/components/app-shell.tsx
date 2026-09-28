@@ -39,10 +39,10 @@ function NavList({
                     onClick={onNavigate}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "block rounded-lg px-3 py-2 text-sm transition-colors",
+                      "block rounded-lg px-3 py-2 text-sm transition-all duration-200",
                       active
-                        ? "bg-zinc-900 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
-                        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100",
+                        ? "bg-zinc-900 font-medium text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900"
+                        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 hover:translate-x-0.5 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100",
                     )}
                   >
                     {item.label}

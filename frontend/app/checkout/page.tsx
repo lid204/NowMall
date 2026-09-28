@@ -89,11 +89,11 @@ export default function CheckoutPage() {
     }
   };
 
-  if (authLoading || loading) return <div className="mx-auto max-w-5xl p-6"><LoadingState label="Đang chuẩn bị thanh toán..." /></div>;
+  if (authLoading || loading) return <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6"><LoadingState label="Đang chuẩn bị thanh toán..." /></div>;
   if (user == null) return null;
   if (error != null && summary == null) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
         <ErrorState message={error} onRetry={() => window.location.reload()} />
         <div className="mt-4 text-center">
           <Link href="/cart" className="text-sm text-zinc-500 underline hover:text-zinc-900">
@@ -106,7 +106,7 @@ export default function CheckoutPage() {
   if (summary == null) return null;
   if (summary.items.length === 0) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
         <EmptyState
           title="Giỏ hàng trống"
           description="Thêm sản phẩm trước khi thanh toán."
@@ -123,7 +123,7 @@ export default function CheckoutPage() {
   const total = summary.customerPaidAmount ?? summary.total;
 
   return (
-    <div className="mx-auto max-w-5xl p-6">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
       <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">Thanh toán</h1>
       <p className="mt-1 text-sm text-zinc-500">
         Nhấn nút thanh toán để chuyển sang VNPAY Sandbox.

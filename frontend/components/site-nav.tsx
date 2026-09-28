@@ -27,6 +27,9 @@ export function SiteNav() {
         <Link href="/shops" className={linkClass(pathname.startsWith("/shops"))}>
           Shops
         </Link>
+        <Link href="/livestreams" className={linkClass(pathname.startsWith("/livestreams"))}>
+          Livestreams
+        </Link>
         {!loading && user != null && (
           <Link href="/cart" className={linkClass(pathname.startsWith("/cart"))}>
             Giỏ hàng
@@ -67,6 +70,9 @@ export function SiteNav() {
             <Link href="/seller/returns" className={linkClass(pathname.startsWith("/seller/returns"))}>
               Trả hàng
             </Link>
+            <Link href="/seller/livestreams" className={linkClass(pathname.startsWith("/seller/livestreams"))}>
+              Livestreams
+            </Link>
           </>
         )}
         {!loading && user?.role === "ADMIN" && (
@@ -97,6 +103,9 @@ export function SiteNav() {
             </Link>
             <Link href="/admin/refunds" className={linkClass(pathname.startsWith("/admin/refunds"))}>
               Hoàn tiền
+            </Link>
+            <Link href="/admin/livestreams" className={linkClass(pathname.startsWith("/admin/livestreams"))}>
+              Super Live
             </Link>
           </>
         )}

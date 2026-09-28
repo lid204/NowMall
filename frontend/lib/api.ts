@@ -648,4 +648,53 @@ export const adminRefundsApi = {
   get: (id: string) => authed<Refund>(`/admin/refunds/${id}`),
 };
 
+// ── Phase 9: Livestream realtime ──────────────────────────────────────
+
+export type LivestreamStatus = "SCHEDULED" | "LIVE" | "ENDED";
+export type LivestreamType = "SHOP" | "SUPER";
+
+export interface Livestream {
+  id: string;
+  type: LivestreamType;
+  shopId: string | null;
+  title: string;
+  description: string | null;
+  status: LivestreamStatus;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  createdById: string;
+  createdAt: string;
+  updatedAt: string;
+  shop?: { id: string; name: string; slug: string } | null;
+  products?: { product: { id: string; name: string; slug: string } }[];
+}
+
+export const livestreamsApi = {
+  list: (params: { status?: string; type?: string; shopId?: string } = {}) =>
+    request<Livestream[]>(`/livestreams${toQuery(params as unknown as QueryParams)}`),
+  get: (id: string) => request<Livestream>(`/livestreams/${id}`),
+  sellerCreate: (shopId: string, data: { title: string; description?: string; scheduledAt?: string }) =>
+    authed<Livestream>(`/seller/shops/${shopId}/livestreams`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  sellerStart: (shopId: string, livestreamId: string) =>
+    authed<Livestream>(`/seller/shops/${shopId}/livestreams/${livestreamId}/start`, {
+      method: "PATCH",
+      body: "{}",
+    }),
+  sellerEnd: (shopId: string, livestreamId: string) =>
+    authed<Livestream>(`/seller/shops/${shopId}/livestreams/${livestreamId}/end`, {
+      method: "PATCH",
+      body: "{}",
+    }),
+  adminCreateSuper: (data: { title: string; description?: string; scheduledAt?: string }) =>
+    authed<Livestream>("/admin/livestreams/super", { method: "POST", body: JSON.stringify(data) }),
+  adminStart: (id: string) =>
+    authed<Livestream>(`/admin/livestreams/${id}/start`, { method: "PATCH", body: "{}" }),
+  adminEnd: (id: string) =>
+    authed<Livestream>(`/admin/livestreams/${id}/end`, { method: "PATCH", body: "{}" }),
+};
+
 export { API_URL };

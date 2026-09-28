@@ -12,8 +12,11 @@ import { HealthModule } from './health/health.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { SellerAnalyticsModule } from './seller-analytics/seller-analytics.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
+import { LivestreamsModule } from './livestreams/livestreams.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductsModule } from './products/products.module.js';
+import { RedisModule } from './realtime/redis.module.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 import { RefundsModule } from './refunds/refunds.module.js';
 import { ReturnsModule } from './returns/returns.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
@@ -27,6 +30,7 @@ import { UsersModule } from './users/users.module.js';
     UsersModule,
     AuthModule,
     HealthModule,
+    RedisModule,
     ShopsModule,
     CategoriesModule,
     ProductsModule,
@@ -42,6 +46,8 @@ import { UsersModule } from './users/users.module.js';
     ReviewsModule,
     ReturnsModule,
     RefundsModule,
+    LivestreamsModule,
+    RealtimeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

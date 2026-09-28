@@ -1,5 +1,4 @@
 // NowMall — Phase 4: Cart + Payment (VNPAY Sandbox) · Phases 1-3 kept intact
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -114,6 +113,9 @@ model User {
   orders       Order[]
   reviews      Review[]
   returns      Return[]
+  createdLivestreams Livestream[] @relation("LivestreamCreator")
+  livestreamComments LivestreamComment[]
+  livestreamLikes    LivestreamLike[]
 
   @@map("users")
 }
@@ -135,6 +137,7 @@ model Shop {
   orders      Order[]
   settlements SellerSettlement[]
   returns     Return[]
+  livestreams Livestream[]
 
   @@index([status])
   @@map("shops")
@@ -172,6 +175,7 @@ model Product {
   inventory   Inventory?
   cartItems   CartItem[]
   reviews     Review[]
+  livestreamProducts LivestreamProduct[]
 
   @@index([shopId])
   @@index([categoryId])
@@ -537,4 +541,87 @@ model Refund {
   @@index([paymentId])
   @@index([status])
   @@map("refunds")
+}
+
+// ── Phase 9: Livestream — realtime foundation (MySQL persist) ───────
+enum LivestreamStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+}
+
+enum LivestreamType {
+  SHOP
+  SUPER
+}
+
+model Livestream {
+  id          String           @id @default(cuid()) @db.VarChar(50)
+  type        LivestreamType   @default(SHOP)
+  shopId      String?          @db.VarChar(50)
+  shop        Shop?            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  title       String           @db.VarChar(200)
+  description String?          @db.Text
+  status      LivestreamStatus @default(SCHEDULED)
+  scheduledAt DateTime?
+  startedAt   DateTime?
+  endedAt     DateTime?
+  createdById String           @db.VarChar(50)
+  createdBy   User             @relation("LivestreamCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  comments    LivestreamComment[]
+  likes       LivestreamLike[]
+  products    LivestreamProduct[]
+
+  @@index([shopId, status])
+  @@index([status])
+  @@index([type, status])
+  @@map("livestreams")
+}
+
+model LivestreamComment {
+  id           String    @id @default(cuid()) @db.VarChar(50)
+  livestreamId String    @db.VarChar(50)
+  livestream   Livestream @relation(fields: [livestreamId], references: [id], onDelete: Cascade)
+  userId       String    @db.VarChar(50)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  parentId     String?   @db.VarChar(50)
+  parent       LivestreamComment?  @relation("CommentReply", fields: [parentId], references: [id], onDelete: Cascade)
+  replies      LivestreamComment[] @relation("CommentReply")
+  content      String    @db.VarChar(500)
+  createdAt    DateTime  @default(now())
+
+  @@index([livestreamId, createdAt])
+  @@index([parentId])
+  @@map("livestream_comments")
+}
+
+model LivestreamLike {
+  id           String     @id @default(cuid()) @db.VarChar(50)
+  livestreamId String     @db.VarChar(50)
+  livestream   Livestream @relation(fields: [livestreamId], references: [id], onDelete: Cascade)
+  userId       String     @db.VarChar(50)
+  user         User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  createdAt    DateTime   @default(now())
+
+  @@unique([livestreamId, userId])
+  @@index([livestreamId])
+  @@map("livestream_likes")
+}
+
+model LivestreamProduct {
+  id           String     @id @default(cuid()) @db.VarChar(50)
+  livestreamId String     @db.VarChar(50)
+  livestream   Livestream @relation(fields: [livestreamId], references: [id], onDelete: Cascade)
+  productId    String     @db.VarChar(50)
+  product      Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  isPinned     Boolean    @default(false)
+  pinnedAt     DateTime?
+  pinnedById   String?    @db.VarChar(50)
+  createdAt    DateTime   @default(now())
+
+  @@unique([livestreamId, productId])
+  @@index([livestreamId])
+  @@map("livestream_products")
 }

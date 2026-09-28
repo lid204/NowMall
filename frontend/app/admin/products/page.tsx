@@ -1,132 +1,250 @@
 "use client";
+
 /* eslint-disable react-hooks/set-state-in-effect */
-
-import { useEffect, useState } from "react";
 import Link from "next/link";
-import { RequireRole } from "../../../components/require-role";
+import { useEffect, useState } from "react";
 import { adminApi, catalogApi, type Category, type Product } from "../../../lib/api";
+import { errMsg, fmtPrice, PRODUCT_STATUS_LABELS } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingState,
+  PageHeader,
+  Pagination,
+  Select,
+  Skeleton,
+  Table,
+  TD,
+  TH,
+  useToast,
+} from "../../../components/ui";
 
-export default function AdminProductsPage() {
-  return (
-    <RequireRole role="ADMIN">
-      <AdminProductsInner />
-    </RequireRole>
-  );
+const PRODUCT_STATUSES = ["DRAFT", "ACTIVE", "INACTIVE"] as const;
+
+function statusTone(s: string): "neutral" | "success" | "warning" {
+  if (s === "ACTIVE") return "success";
+  if (s === "INACTIVE") return "neutral";
+  return "warning";
 }
 
-function AdminProductsInner() {
+export default function AdminProductsPage() {
+  const { push } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [refresh, setRefresh] = useState(0);
+  const [actingId, setActingId] = useState<string | null>(null);
 
-  const load = async () => {
+  const LIMIT = 20;
+
+  useEffect(() => {
+    void catalogApi
+      .categories()
+      .then(setCategories)
+      .catch(() => setCategories([]));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void adminApi
+      .products({
+        status: status || undefined,
+        search: appliedSearch || undefined,
+        page,
+        limit: LIMIT,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setProducts(res.data);
+        setTotal(res.meta.total);
+        setTotalPages(res.meta.totalPages);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(errMsg(err, "Không thể tải danh sách sản phẩm"));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [status, page, refresh, appliedSearch]);
+
+  const doSearch = () => {
+    setPage(1);
+    setAppliedSearch(search.trim());
+    setRefresh((v) => v + 1);
+  };
+
+  const changeStatus = async (id: string, st: string) => {
+    setActingId(id);
+    setError(null);
     try {
-      const [res, cats] = await Promise.all([
-        adminApi.products({
-          status: status || undefined,
-          search: search || undefined,
-          limit: 50,
-        }),
-        catalogApi.categories(),
-      ]);
-      setProducts(res.data);
-      setCategories(cats);
-    } catch (err) {
-      setError(err != null && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Lỗi");
+      await adminApi.updateProductStatus(id, st);
+      push("success", `Đã chuyển sản phẩm sang ${PRODUCT_STATUS_LABELS[st] ?? st}`);
+      setRefresh((v) => v + 1);
+    } catch (err: unknown) {
+      const m = errMsg(err, "Đổi trạng thái thất bại");
+      setError(m);
+      push("error", m);
+    } finally {
+      setActingId(null);
     }
   };
 
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status]);
-
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-xl font-semibold">Admin — Products</h1>
-      <div className="mt-4 flex flex-wrap gap-2">
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Tìm kiếm..."
-          className="w-56 rounded border px-3 py-2 text-sm dark:border-zinc-700"
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <PageHeader
+        title="Sản phẩm"
+        description="Quản lý sản phẩm toàn sàn — lọc theo trạng thái, tìm kiếm và phê duyệt trạng thái."
+      />
+
+      <Card className="p-4">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-48 flex-1">
+            <Input
+              label="Tìm kiếm"
+              placeholder="Tên sản phẩm..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") doSearch();
+              }}
+            />
+          </div>
+          <div className="w-44">
+            <Select label="Trạng thái" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+              <option value="">Tất cả trạng thái</option>
+              <option value="DRAFT">Nháp</option>
+              <option value="ACTIVE">Đang bán</option>
+              <option value="INACTIVE">Tạm tắt</option>
+            </Select>
+          </div>
+          <Button size="md" onClick={doSearch} className="shrink-0">
+            Lọc
+          </Button>
+        </div>
+        {categories.length > 0 && (
+          <p className="mt-2 text-xs text-zinc-500">
+            {categories.length} danh mục · sản phẩm hiển thị kèm shop sở hữu.
+          </p>
+        )}
+      </Card>
+
+      {error != null && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
+
+      {loading ? (
+        <>
+          <LoadingState label="Đang tải sản phẩm..." />
+          <div className="grid gap-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        </>
+      ) : products.length === 0 ? (
+        <EmptyState
+          title="Không có sản phẩm nào"
+          description={search || status ? "Thử điều chỉnh bộ lọc hoặc từ khóa tìm kiếm." : "Chưa có sản phẩm nào trong hệ thống."}
+          icon="📦"
         />
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="rounded border px-3 py-2 text-sm dark:border-zinc-700"
-        >
-          <option value="">Tất cả trạng thái</option>
-          <option value="DRAFT">DRAFT</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="INACTIVE">INACTIVE</option>
-        </select>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="rounded-full bg-zinc-900 px-4 py-1.5 text-sm text-white dark:bg-zinc-100 dark:text-zinc-900"
-        >
-          Lọc
-        </button>
-      </div>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-zinc-50 dark:bg-zinc-900">
-            <tr>
-              <th className="px-4 py-2">Tên</th>
-              <th className="px-4 py-2">Giá</th>
-              <th className="px-4 py-2">Trạng thái</th>
-              <th className="px-4 py-2">Shop</th>
-              <th className="px-4 py-2">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody>
+      ) : (
+        <>
+          <p className="text-sm text-zinc-500">
+            {total.toLocaleString("vi-VN")} sản phẩm · trang {page} / {totalPages}
+          </p>
+
+          {/* Card list on mobile, table on desktop */}
+          <div className="space-y-3 md:hidden">
             {products.map((p) => (
-              <tr key={p.id} className="border-t border-zinc-200 dark:border-zinc-800">
-                <td className="px-4 py-2">
-                  <Link href={`/products/${p.id}`} className="underline">
+              <Card key={p.id} className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <Link href={`/products/${p.id}`} className="min-w-0 text-sm font-medium text-zinc-900 hover:underline dark:text-zinc-100">
                     {p.name}
                   </Link>
-                </td>
-                <td className="px-4 py-2">{p.price}</td>
-                <td className="px-4 py-2">{p.status}</td>
-                <td className="px-4 py-2 text-xs text-zinc-500">{p.shop?.name ?? p.shopId}</td>
-                <td className="px-4 py-2">
-                  <div className="flex flex-wrap gap-1">
-                    {(["DRAFT", "ACTIVE", "INACTIVE"] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={st === p.status}
-                        onClick={() =>
-                          adminApi
-                            .updateProductStatus(p.id, st)
-                            .then(() => load())
-                            .catch((err: { message?: string }) => setError(err?.message ?? "Lỗi"))
-                        }
-                        className="rounded border px-2 py-1 text-xs disabled:opacity-40"
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
-                </td>
-              </tr>
+                  <Badge tone={statusTone(p.status)}>{PRODUCT_STATUS_LABELS[p.status] ?? p.status}</Badge>
+                </div>
+                <p className="mt-1 text-xs text-zinc-500">{p.shop?.name ?? p.shopId}</p>
+                <p className="mt-2 text-sm font-semibold text-rose-600">{fmtPrice(p.price)}</p>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {PRODUCT_STATUSES.map((st) => (
+                    <Button
+                      key={st}
+                      size="sm"
+                      variant={st === p.status ? "secondary" : "outline"}
+                      disabled={st === p.status || actingId === p.id}
+                      onClick={() => void changeStatus(p.id, st)}
+                    >
+                      {PRODUCT_STATUS_LABELS[st]}
+                    </Button>
+                  ))}
+                </div>
+              </Card>
             ))}
-            {products.length === 0 && (
+          </div>
+
+          <Table className="hidden md:block">
+            <thead>
               <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-zinc-500">
-                  Không có sản phẩm nào.
-                </td>
+                <TH>Tên sản phẩm</TH>
+                <TH>Giá</TH>
+                <TH>Trạng thái</TH>
+                <TH>Cửa hàng</TH>
+                <TH>Thao tác</TH>
               </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      {categories.length === 0 ? null : null}
+            </thead>
+            <tbody>
+              {products.map((p) => (
+                <tr key={p.id}>
+                  <TD>
+                    <Link href={`/products/${p.id}`} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">
+                      {p.name}
+                    </Link>
+                  </TD>
+                  <TD className="font-medium text-rose-600">{fmtPrice(p.price)}</TD>
+                  <TD>
+                    <Badge tone={statusTone(p.status)}>{PRODUCT_STATUS_LABELS[p.status] ?? p.status}</Badge>
+                  </TD>
+                  <TD className="text-xs text-zinc-500">{p.shop?.name ?? p.shopId}</TD>
+                  <TD>
+                    <div className="flex flex-wrap gap-1">
+                      {PRODUCT_STATUSES.map((st) => (
+                        <Button
+                          key={st}
+                          size="sm"
+                          variant={st === p.status ? "secondary" : "outline"}
+                          disabled={st === p.status || actingId === p.id}
+                          onClick={() => void changeStatus(p.id, st)}
+                        >
+                          {PRODUCT_STATUS_LABELS[st]}
+                        </Button>
+                      ))}
+                    </div>
+                  </TD>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+
+          <Pagination page={page} totalPages={totalPages} total={total} onChange={setPage} unitLabel="sản phẩm" />
+        </>
+      )}
+
+      {error != null && products.length > 0 && <ErrorState message={error} onRetry={() => setRefresh((v) => v + 1)} />}
     </div>
   );
 }

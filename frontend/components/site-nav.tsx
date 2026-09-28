@@ -1,144 +1,189 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useState, type FormEvent } from "react";
 import { useAuth } from "../lib/auth-context";
+import { cn, Dropdown, MenuItem } from "./ui";
 
-const linkClass = (active: boolean) =>
-  `rounded-md px-3 py-1.5 text-sm ${
-    active
-      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-      : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
-  }`;
-
+/**
+ * Global navbar. Business navigation only:
+ * - Guests/USER: search + Sản phẩm + Livestream + giỏ hàng + avatar menu.
+ * - SELLER/ADMIN: compact bar (the workspace shell owns sidebar navigation).
+ * Route groups /seller and /admin render their own top bar inside AppShell,
+ * so this component hides there to avoid duplicate headers.
+ */
 export function SiteNav() {
   const { user, loading, logout } = useAuth();
   const pathname = usePathname();
+  const router = useRouter();
+  const [search, setSearch] = useState("");
+
+  const inWorkspace = pathname.startsWith("/seller") || pathname.startsWith("/admin");
+
+  if (inWorkspace) return null;
+
+  const onSearch = (e: FormEvent) => {
+    e.preventDefault();
+    const q = search.trim();
+    router.push(q ? `/products?search=${encodeURIComponent(q)}` : "/products");
+  };
+
+  const linkClass = (active: boolean) =>
+    cn(
+      "rounded-lg px-3 py-2 text-sm transition-colors",
+      active
+        ? "bg-zinc-900 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100",
+    );
 
   return (
-    <header className="border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-black">
-      <nav className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 px-4 py-3">
-        <Link href="/" className="mr-4 text-base font-semibold text-zinc-900 dark:text-zinc-50">
+    <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-black/95">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2 gap-y-2 px-4 py-2.5 sm:px-6">
+        <Link
+          href="/"
+          className="mr-1 shrink-0 text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-50"
+          aria-label="NowMall — trang chủ"
+        >
           NowMall
         </Link>
-        <Link href="/products" className={linkClass(pathname.startsWith("/products"))}>
-          Sản phẩm
-        </Link>
-        <Link href="/shops" className={linkClass(pathname.startsWith("/shops"))}>
-          Shops
-        </Link>
-        <Link href="/livestreams" className={linkClass(pathname.startsWith("/livestreams"))}>
-          Livestreams
-        </Link>
-        {!loading && user != null && (
-          <Link href="/cart" className={linkClass(pathname.startsWith("/cart"))}>
-            Giỏ hàng
+
+        {/* Search (desktop inline, mobile full-width) */}
+        <form onSubmit={onSearch} className="order-3 w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-md">
+          <label htmlFor="nav-search" className="sr-only">
+            Tìm kiếm sản phẩm
+          </label>
+          <div className="relative">
+            <input
+              id="nav-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm sản phẩm trên NowMall..."
+              className="h-9 w-full rounded-full border border-zinc-300 bg-zinc-50 pl-9 pr-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-950"
+            />
+            <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400">
+              🔍
+            </span>
+          </div>
+        </form>
+
+        <nav className="flex items-center gap-1" aria-label="Điều hướng chính">
+          <Link href="/products" className={linkClass(pathname.startsWith("/products"))}>
+            Sản phẩm
           </Link>
-        )}
-        {!loading && user != null && (
-          <Link href="/orders" className={linkClass(pathname.startsWith("/orders"))}>
-            Đơn hàng
+          <Link href="/livestreams" className={linkClass(pathname.startsWith("/livestreams"))}>
+            Livestream
           </Link>
-        )}
-        {!loading && user?.role === "USER" && (
-          <>
-            <Link href="/reviews/me" className={linkClass(pathname.startsWith("/reviews"))}>
-              Đánh giá
+          {!loading && user != null && (
+            <Link
+              href="/cart"
+              className={cn(linkClass(pathname.startsWith("/cart")), "hidden sm:inline-flex")}
+              aria-label="Giỏ hàng"
+            >
+              🛒 Giỏ hàng
             </Link>
-            <Link href="/returns/me" className={linkClass(pathname.startsWith("/returns"))}>
-              Trả hàng
+          )}
+          {!loading && user?.role === "SELLER" && (
+            <Link href="/seller/dashboard" className="hidden rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 sm:inline-flex dark:bg-zinc-100 dark:text-zinc-900">
+              Quản lý shop
             </Link>
-          </>
-        )}
-        {!loading && user?.role === "SELLER" && (
-          <>
-            <Link href="/seller/dashboard" className={linkClass(pathname.startsWith("/seller/dashboard"))}>
-              Dashboard
+          )}
+          {!loading && user?.role === "ADMIN" && (
+            <Link href="/admin/dashboard" className="hidden rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 sm:inline-flex dark:bg-zinc-100 dark:text-zinc-900">
+              Quản trị
             </Link>
-            <Link href="/seller/shop" className={linkClass(pathname.startsWith("/seller/shop"))}>
-              Shop của tôi
-            </Link>
-            <Link href="/seller/products" className={linkClass(pathname.startsWith("/seller/products"))}>
-              Quản lý SP
-            </Link>
-            <Link href="/seller/inventory" className={linkClass(pathname.startsWith("/seller/inventory"))}>
-              Kho
-            </Link>
-            <Link href="/seller/orders" className={linkClass(pathname.startsWith("/seller/orders"))}>
-              Đơn hàng
-            </Link>
-            <Link href="/seller/returns" className={linkClass(pathname.startsWith("/seller/returns"))}>
-              Trả hàng
-            </Link>
-            <Link href="/seller/livestreams" className={linkClass(pathname.startsWith("/seller/livestreams"))}>
-              Livestreams
-            </Link>
-          </>
-        )}
-        {!loading && user?.role === "ADMIN" && (
-          <>
-            <Link href="/admin/dashboard" className={linkClass(pathname.startsWith("/admin/dashboard"))}>
-              Dashboard
-            </Link>
-            <Link href="/admin/finance" className={linkClass(pathname.startsWith("/admin/finance"))}>
-              Tài chính
-            </Link>
-            <Link href="/admin/categories" className={linkClass(pathname.startsWith("/admin/categories"))}>
-              Categories
-            </Link>
-            <Link href="/admin/shops" className={linkClass(pathname.startsWith("/admin/shops"))}>
-              Shops
-            </Link>
-            <Link href="/admin/products" className={linkClass(pathname.startsWith("/admin/products"))}>
-              Products
-            </Link>
-            <Link href="/admin/inventory" className={linkClass(pathname.startsWith("/admin/inventory"))}>
-              Kho
-            </Link>
-            <Link href="/admin/orders" className={linkClass(pathname.startsWith("/admin/orders"))}>
-              Đơn hàng
-            </Link>
-            <Link href="/admin/returns" className={linkClass(pathname.startsWith("/admin/returns"))}>
-              Trả hàng
-            </Link>
-            <Link href="/admin/refunds" className={linkClass(pathname.startsWith("/admin/refunds"))}>
-              Hoàn tiền
-            </Link>
-            <Link href="/admin/livestreams" className={linkClass(pathname.startsWith("/admin/livestreams"))}>
-              Super Live
-            </Link>
-          </>
-        )}
-        <div className="ml-auto flex items-center gap-3">
-          {!loading && user == null && (
+          )}
+        </nav>
+
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {loading ? (
+            <span className="h-8 w-8 animate-pulse rounded-full bg-zinc-200 dark:bg-zinc-800" aria-hidden="true" />
+          ) : user == null ? (
             <>
-              <Link href="/login" className="text-sm text-zinc-600 hover:text-zinc-900 dark:text-zinc-400">
+              <Link href="/login" className="rounded-lg px-3 py-2 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900">
                 Đăng nhập
               </Link>
               <Link
                 href="/register"
-                className="rounded-full bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900"
+                className="rounded-lg bg-zinc-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
               >
                 Đăng ký
               </Link>
             </>
-          )}
-          {!loading && user != null && (
-            <>
-              <span className="text-sm text-zinc-500">
-                {user.fullName} · {user.role}
-              </span>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="rounded-md px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
-              >
-                Đăng xuất
-              </button>
-            </>
+          ) : (
+            <Dropdown
+              trigger={({ open, toggle }) => (
+                <button
+                  type="button"
+                  onClick={toggle}
+                  aria-expanded={open}
+                  aria-label="Menu tài khoản"
+                  className="flex items-center gap-2 rounded-full border border-zinc-300 py-1 pl-1 pr-3 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-900"
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900">
+                    {(user.fullName || user.email).slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="hidden max-w-32 truncate sm:inline">{user.fullName}</span>
+                  <span aria-hidden="true" className={cn("text-xs transition-transform", open && "rotate-180")}>
+                    ▾
+                  </span>
+                </button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <div className="border-b border-zinc-100 px-3 py-2 dark:border-zinc-800">
+                    <p className="truncate text-sm font-medium">{user.fullName}</p>
+                    <p className="truncate text-xs text-zinc-500">{user.email}</p>
+                  </div>
+                  <MenuItem href="/account" onClick={close}>
+                    Tài khoản
+                  </MenuItem>
+                  <MenuItem href="/orders" onClick={close}>
+                    Đơn hàng
+                  </MenuItem>
+                  <MenuItem href="/reviews/me" onClick={close}>
+                    Đánh giá của tôi
+                  </MenuItem>
+                  <MenuItem href="/returns/me" onClick={close}>
+                    Trả hàng
+                  </MenuItem>
+                  <MenuItem href="/cart" onClick={close}>
+                    Giỏ hàng
+                  </MenuItem>
+                  {user.role !== "USER" && (
+                    <MenuItem href={user.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"} onClick={close}>
+                      {user.role === "SELLER" ? "Khu vực bán hàng" : "Khu vực quản trị"}
+                    </MenuItem>
+                  )}
+                  <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
+                  <MenuItem
+                    danger
+                    onClick={() => {
+                      close();
+                      void logout().then(() => router.replace("/"));
+                    }}
+                  >
+                    Đăng xuất
+                  </MenuItem>
+                </>
+              )}
+            </Dropdown>
           )}
         </div>
-      </nav>
+      </div>
+
+      {/* Mobile cart shortcut under nav row */}
+      {!loading && user != null && (
+        <div className="flex gap-1 border-t border-zinc-100 px-4 py-1.5 sm:hidden dark:border-zinc-900">
+          <Link href="/cart" className="rounded px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900">
+            🛒 Giỏ hàng
+          </Link>
+          <Link href="/orders" className="rounded px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900">
+            Đơn hàng
+          </Link>
+        </div>
+      )}
     </header>
   );
 }

@@ -1,125 +1,238 @@
 "use client";
+
 /* eslint-disable react-hooks/set-state-in-effect */
-
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { adminOrdersApi, type Order, type Paged } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { errMsg, fmtDateTime, fmtPrice, ORDER_STATUS_LABELS } from "../../../lib/format";
+import {
+  Alert,
+  Card,
+  EmptyState,
+  Input,
+  LoadingState,
+  OrderStatusBadge,
+  PageHeader,
+  Pagination,
+  Skeleton,
+  Table,
+  TD,
+  TH,
+  Tabs,
+} from "../../../components/ui";
 
-const STATUSES = ["", "PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED", "CANCELLED"];
+type TabKey = "all" | "pending" | "shipping" | "delivered" | "cancelled";
 
-function fmtPrice(price: string): string {
-  const n = Number(price);
-  if (Number.isNaN(n)) return price;
-  return n.toLocaleString("vi-VN") + " ₫";
-}
+const TAB_LABELS: Record<TabKey, string> = {
+  all: "Tất cả",
+  pending: "Chờ xử lý",
+  shipping: "Đang giao",
+  delivered: "Đã giao",
+  cancelled: "Đã hủy",
+};
 
-function fmtDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleString("vi-VN");
-  } catch {
-    return dateStr;
-  }
-}
+const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
+  all: null,
+  pending: ["PREPARING", "PACKED"],
+  shipping: ["SHIPPING", "ARRIVED"],
+  delivered: ["DELIVERED"],
+  cancelled: ["CANCELLED"],
+};
 
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+const TAB_ORDER: TabKey[] = ["all", "pending", "shipping", "delivered", "cancelled"];
+const LIMIT = 20;
 
 export default function AdminOrdersPage() {
-  const { user, loading: authLoading } = useAuth();
-  const router = useRouter();
   const [orders, setOrders] = useState<Paged<Order> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string>("");
+  const [tab, setTab] = useState<TabKey>("all");
+  const [page, setPage] = useState(1);
+  const [shopId, setShopId] = useState("");
+  const [shopInput, setShopInput] = useState("");
+
+  const statuses = TAB_TO_STATUSES[tab];
 
   useEffect(() => {
-    if (authLoading) return;
-    if (user == null || user.role !== "ADMIN") {
-      router.replace("/login");
-      return;
-    }
+    setPage(1);
+  }, [tab, shopId]);
+
+  useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
+    const single = statuses != null && statuses.length === 1 ? statuses[0] : undefined;
     void adminOrdersApi
-      .list(status ? { status } : {})
+      .list({ status: single, shopId: shopId || undefined, page, limit: LIMIT })
       .then((o) => {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (statuses != null && statuses.length > 1) {
+          const filtered = o.data.filter((ord) => statuses.includes(ord.status));
+          setOrders({
+            data: filtered,
+            meta: { page, limit: LIMIT, total: o.meta.total, totalPages: Math.max(1, Math.ceil(o.meta.total / LIMIT)) },
+          });
+        } else {
           setOrders(o);
-          setLoading(false);
         }
+        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(errMsg(err, "Lỗi tải đơn hàng"));
-          setLoading(false);
-        }
+        if (cancelled) return;
+        setError(errMsg(err, "Không thể tải danh sách đơn hàng"));
+        setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, router, status]);
+  }, [statuses, page, shopId]);
 
-  if (authLoading || loading) {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải đơn hàng...</div>;
-  }
-  if (user == null || user.role !== "ADMIN") return null;
+  const tabItems = useMemo(() => TAB_ORDER.map((k) => ({ key: k, label: TAB_LABELS[k] })), []);
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-xl font-semibold">Quản lý đơn hàng (Admin)</h1>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {STATUSES.map((s) => (
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <PageHeader
+        title="Đơn hàng"
+        description="Theo dõi đơn hàng toàn sàn. Lọc theo nhóm trạng thái hoặc mã cửa hàng."
+      />
+
+      <Tabs items={tabItems} active={tab} onChange={(k: string) => setTab(k as TabKey)} />
+
+      <Card className="p-4">
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setShopId(shopInput.trim());
+          }}
+        >
+          <div className="min-w-48 flex-1">
+            <Input
+              label="Lọc theo mã cửa hàng"
+              placeholder="shopId (để trống = tất cả)"
+              value={shopInput}
+              onChange={(e) => setShopInput(e.target.value)}
+            />
+          </div>
           <button
-            key={s}
-            type="button"
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-3 py-1 text-xs ${
-              status === s
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                : "border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-            }`}
+            type="submit"
+            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
           >
-            {s === "" ? "Tất cả" : s}
+            Áp dụng
           </button>
-        ))}
-      </div>
-      {orders == null || orders.data.length === 0 ? (
-        <p className="mt-6 text-sm text-zinc-500">Chưa có đơn hàng nào.</p>
+          {shopId !== "" && (
+            <button
+              type="button"
+              onClick={() => {
+                setShopId("");
+                setShopInput("");
+              }}
+              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+            >
+              Xóa
+            </button>
+          )}
+        </form>
+      </Card>
+
+      {error != null && (
+        <Alert tone="error" onClose={() => setError(null)}>
+          <span>{error}</span>
+          <button
+            type="button"
+            className="ml-3 underline"
+            onClick={() => {
+              setError(null);
+              setPage((p) => p);
+            }}
+          >
+            Thử lại
+          </button>
+        </Alert>
+      )}
+
+      {loading ? (
+        <>
+          <LoadingState label="Đang tải đơn hàng..." />
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        </>
+      ) : orders == null || orders.data.length === 0 ? (
+        <EmptyState
+          title={tab === "all" ? "Chưa có đơn hàng nào" : `Không có đơn hàng ${TAB_LABELS[tab].toLowerCase()}`}
+          description="Các đơn hàng thanh toán thành công sẽ xuất hiện tại đây."
+          icon="📦"
+        />
       ) : (
-        <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-          <table className="w-full min-w-3xl text-left text-sm">
-            <thead className="bg-zinc-50 text-xs text-zinc-500 dark:bg-zinc-900">
+        <>
+          <p className="text-sm text-zinc-500">
+            {orders.meta.total.toLocaleString("vi-VN")} đơn hàng · trang {orders.meta.page} / {orders.meta.totalPages}
+          </p>
+
+          {/* Mobile cards */}
+          <div className="space-y-3 xl:hidden">
+            {orders.data.map((o) => (
+              <Card key={o.id} className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">{o.orderCode}</p>
+                    <p className="mt-0.5 text-xs text-zinc-500">
+                      {o.shop?.name ?? o.shopId} · {fmtDateTime(o.createdAt)}
+                    </p>
+                    <p className="text-xs text-zinc-500">Khách: {o.user?.email ?? o.userId}</p>
+                  </div>
+                  <OrderStatusBadge status={o.status} />
+                </div>
+                <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                  <p className="text-sm font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</p>
+                  <span className="text-xs text-zinc-400">
+                    {ORDER_STATUS_LABELS[o.status] ?? o.status} · {o.items?.length ?? "—"} món
+                  </span>
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          <Table className="hidden xl:block">
+            <thead>
               <tr>
-                <th className="px-4 py-2">Mã đơn</th>
-                <th className="px-4 py-2">Shop</th>
-                <th className="px-4 py-2">Khách</th>
-                <th className="px-4 py-2">Tổng</th>
-                <th className="px-4 py-2">Trạng thái</th>
-                <th className="px-4 py-2">Ngày</th>
+                <TH>Mã đơn</TH>
+                <TH>Cửa hàng</TH>
+                <TH>Khách hàng</TH>
+                <TH className="text-right">Tổng tiền</TH>
+                <TH>Trạng thái</TH>
+                <TH>Ngày tạo</TH>
               </tr>
             </thead>
             <tbody>
               {orders.data.map((o) => (
-                <tr key={o.id} className="border-t border-zinc-100 dark:border-zinc-800">
-                  <td className="px-4 py-2 font-medium">{o.orderCode}</td>
-                  <td className="px-4 py-2">{o.shop?.name ?? o.shopId}</td>
-                  <td className="px-4 py-2">{o.user?.email ?? o.userId}</td>
-                  <td className="px-4 py-2 font-semibold text-rose-600">
-                    {fmtPrice(o.totalAmount)}
-                  </td>
-                  <td className="px-4 py-2">{o.status}</td>
-                  <td className="px-4 py-2 text-xs text-zinc-500">{fmtDate(o.createdAt)}</td>
+                <tr key={o.id}>
+                  <TD className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100">{o.orderCode}</TD>
+                  <TD>{o.shop?.name ?? o.shopId}</TD>
+                  <TD className="text-xs text-zinc-500">{o.user?.email ?? o.userId}</TD>
+                  <TD className="text-right font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</TD>
+                  <TD>
+                    <OrderStatusBadge status={o.status} />
+                  </TD>
+                  <TD className="text-xs text-zinc-500">{fmtDateTime(o.createdAt)}</TD>
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+          </Table>
+
+          <Pagination
+            page={orders.meta.page}
+            totalPages={orders.meta.totalPages}
+            total={orders.meta.total}
+            onChange={setPage}
+            unitLabel="đơn hàng"
+          />
+        </>
       )}
+
+      {error != null && orders != null && orders.data.length > 0 && <span className="sr-only">{error}</span>}
     </div>
   );
 }

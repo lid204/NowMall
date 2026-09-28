@@ -1,53 +1,91 @@
 "use client";
 
-/* eslint-disable react-hooks/set-state-in-effect */
-
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { livestreamsApi, type Livestream } from "../../lib/api";
+import { errMsg } from "../../lib/format";
+import { Badge, Card, EmptyState, ErrorState, LinkButton, LoadingState, PageHeader, Skeleton } from "../../components/ui";
 
 export default function LivestreamsPage() {
-  const [rows, setRows] = useState<Livestream[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [rows, setRows] = useState<Livestream[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(true);
+    let cancelled = false;
     livestreamsApi
       .list({ status: "LIVE" })
       .then((r) => {
-        setRows(r);
-        setLoading(false);
+        if (!cancelled) setRows(r);
       })
       .catch((err: unknown) => {
-        setError(
-          err != null && typeof err === "object" && "message" in err
-            ? String((err as { message: unknown }).message)
-            : "Lỗi tải livestream",
-        );
-        setLoading(false);
+        if (!cancelled) {
+          setError(errMsg(err, "Lỗi tải livestream"));
+          setRows([]);
+        }
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  if (rows == null && error == null) {
+    return (
+      <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+        <LoadingState label="Đang tải livestream..." />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Skeleton className="h-28 w-full" />
+          <Skeleton className="h-28 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error != null) {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+        <ErrorState message={error} onRetry={() => window.location.reload()} />
+      </div>
+    );
+  }
+
+  const liveRows = rows ?? [];
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8">
-      <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">Livestream đang phát</h1>
-      {loading && <p className="mt-4 text-sm text-zinc-500">Đang tải…</p>}
-      {error != null && <p className="mt-4 text-sm text-red-600">{error}</p>}
-      {!loading && error == null && rows.length === 0 && (
-        <p className="mt-4 text-sm text-zinc-500">Hiện chưa có livestream nào đang phát.</p>
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+      <PageHeader title="Livestream đang phát" description="Ghép phòng xem, bình luận và chốt sản phẩm ghim cùng shop." />
+
+      {liveRows.length === 0 ? (
+        <EmptyState
+          title="Hiện chưa có livestream nào đang phát"
+          description="Khi shop hoặc admin mở phiên live, bạn sẽ thấy chúng tại đây. Thử quay lại trang sản phẩm trong lúc chờ."
+          icon="📡"
+          action={<LinkButton href="/products" variant="outline" size="sm">Xem sản phẩm</LinkButton>}
+        />
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {liveRows.map((s) => (
+            <Link key={s.id} href={`/livestreams/${s.id}`}>
+              <Card className="group p-4 transition hover:border-zinc-400 hover:shadow-sm dark:hover:border-zinc-700">
+                <div className="flex items-center gap-2">
+                  <Badge tone="error">● LIVE</Badge>
+                  {s.type === "SUPER" ? (
+                    <Badge tone="info">Super Live</Badge>
+                  ) : (
+                    <span className="text-xs text-zinc-500">{s.shop?.name ?? "Shop"}</span>
+                  )}
+                  <span className="ml-auto text-xs text-zinc-400">{s.status}</span>
+                </div>
+                <p className="mt-2 line-clamp-2 text-sm font-medium text-zinc-900 group-hover:underline dark:text-zinc-100">
+                  {s.title}
+                </p>
+                {s.type !== "SUPER" && s.shop != null && (
+                  <p className="mt-1 text-xs text-zinc-500">Shop: {s.shop.name}</p>
+                )}
+              </Card>
+            </Link>
+          ))}
+        </div>
       )}
-      <ul className="mt-6 grid gap-4 md:grid-cols-2">
-        {rows.map((s) => (
-          <li key={s.id} className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-            <a href={`/livestreams/${s.id}`} className="font-medium hover:underline">
-              {s.title}
-            </a>
-            <p className="mt-1 text-sm text-zinc-500">
-              {s.type} · {s.status} {s.shop != null ? `· ${s.shop.name}` : ""}
-            </p>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

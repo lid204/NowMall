@@ -1,13 +1,48 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { sellerOrdersApi, type Order, type Paged } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { useEffect, useMemo, useState } from "react";
+import { sellerOrdersApi, type Order, type OrderStatus, type Paged } from "../../../lib/api";
+import { errMsg, fmtDateTime, fmtPrice, ORDER_STATUS_LABELS, statusLabel } from "../../../lib/format";
+import {
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  Modal,
+  OrderStatusBadge,
+  PageHeader,
+  Pagination,
+  Skeleton,
+  Tabs,
+  useToast,
+} from "../../../components/ui";
 
-const STATUSES = ["", "PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED", "CANCELLED"];
-const NEXT_STATUS: Record<string, string[]> = {
+// Business-domain tabs: Chờ xử lý = PREPARING+PACKED, Đang giao = SHIPPING+ARRIVED.
+type TabKey = "all" | "pending" | "shipping" | "delivered" | "cancelled";
+
+const TAB_LABELS: Record<TabKey, string> = {
+  all: "Tất cả",
+  pending: "Chờ xử lý",
+  shipping: "Đang giao",
+  delivered: "Đã giao",
+  cancelled: "Đã hủy",
+};
+
+const TAB_ORDER: TabKey[] = ["all", "pending", "shipping", "delivered", "cancelled"];
+
+// null = API không lọc theo tab (lọc phía client); chuỗi = dùng status filter của API.
+const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
+  all: null,
+  pending: ["PREPARING", "PACKED"],
+  shipping: ["SHIPPING", "ARRIVED"],
+  delivered: ["DELIVERED"],
+  cancelled: ["CANCELLED"],
+};
+
+// Chuỗi máy trạng thái giao hàng: PREPARING → PACKED → SHIPPING → ARRIVED → DELIVERED.
+const NEXT_STATUS: Record<string, OrderStatus[]> = {
   PREPARING: ["PACKED", "CANCELLED"],
   PACKED: ["SHIPPING"],
   SHIPPING: ["ARRIVED"],
@@ -16,177 +51,309 @@ const NEXT_STATUS: Record<string, string[]> = {
   CANCELLED: [],
 };
 
-function fmtPrice(price: string): string {
-  const n = Number(price);
-  if (Number.isNaN(n)) return price;
-  return n.toLocaleString("vi-VN") + " ₫";
-}
-
-function fmtDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleString("vi-VN");
-  } catch {
-    return dateStr;
-  }
-}
-
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+const PAGE_SIZE = 10;
+const GROUP_FETCH_LIMIT = 100; // tab gộp nhiều status: tải 1 lần rồi lọc client-side
 
 export default function SellerOrdersPage() {
-  const { user, loading: authLoading } = useAuth();
-  const router = useRouter();
+  const { push } = useToast();
   const [orders, setOrders] = useState<Paged<Order> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string>("");
+  const [tab, setTab] = useState<TabKey>("all");
+  const [page, setPage] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Order | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  const statuses = TAB_TO_STATUSES[tab];
 
   useEffect(() => {
-    if (authLoading) return;
-    if (user == null || user.role !== "SELLER") {
-      router.replace("/login");
-      return;
-    }
+    setPage(1);
+  }, [tab]);
+
+  useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void sellerOrdersApi
-      .list(status ? { status } : {})
+    setError(null);
+
+    const fetchOrders = async (): Promise<Paged<Order>> => {
+      const useApiStatus = statuses != null && statuses.length === 1;
+      if (useApiStatus) {
+        // Tab khớp đúng 1 status → dùng filter của API, phân trang phía server.
+        return sellerOrdersApi.list({ status: statuses[0], page, limit: PAGE_SIZE });
+      }
+      if (statuses == null) {
+        // Tab "Tất cả" → không gửi status, phân trang phía server.
+        return sellerOrdersApi.list({ page, limit: PAGE_SIZE });
+      }
+      // Tab gộp nhiều status (API chỉ lọc theo 1 status) → tải dữ liệu rồi lọc client-side.
+      const res = await sellerOrdersApi.list({ page: 1, limit: GROUP_FETCH_LIMIT });
+      const filtered = res.data.filter((o) => statuses.includes(o.status));
+      const start = (page - 1) * PAGE_SIZE;
+      return {
+        data: filtered.slice(start, start + PAGE_SIZE),
+        meta: {
+          page,
+          limit: PAGE_SIZE,
+          total: filtered.length,
+          totalPages: Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)),
+        },
+      };
+    };
+
+    void fetchOrders()
       .then((o) => {
-        if (!cancelled) {
-          setOrders(o);
-          setLoading(false);
-        }
+        if (cancelled) return;
+        setOrders(o);
+        setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(errMsg(err, "Lỗi tải đơn hàng"));
-          setLoading(false);
-        }
+        if (cancelled) return;
+        setError(errMsg(err, "Không tải được đơn hàng."));
+        setLoading(false);
       });
+
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, router, status]);
+  }, [tab, statuses, page, reloadKey]);
 
-  const refreshDetail = async (id: string) => {
-    setSelectedId(id);
+  const tabItems = useMemo(() => TAB_ORDER.map((k) => ({ key: k, label: TAB_LABELS[k] })), []);
+
+  const openDetail = async (id: string) => {
+    setDetailId(id);
     setDetail(null);
+    setDetailError(null);
+    setDetailLoading(true);
     try {
       const d = await sellerOrdersApi.get(id);
       setDetail(d);
     } catch (err: unknown) {
-      setError(errMsg(err, "Lỗi tải chi tiết"));
+      setDetailError(errMsg(err, "Không tải được chi tiết đơn hàng."));
+    } finally {
+      setDetailLoading(false);
     }
   };
 
-  const updateStatus = async (id: string, next: string) => {
+  const updateStatus = async (id: string, next: OrderStatus) => {
     setBusyId(id);
-    setError(null);
     try {
       const updated = await sellerOrdersApi.updateStatus(id, next);
+      push("success", `Đã chuyển đơn sang "${statusLabel(ORDER_STATUS_LABELS, next)}".`);
       setOrders((prev) =>
-        prev == null
-          ? prev
-          : { ...prev, data: prev.data.map((o) => (o.id === id ? updated : o)) },
+        prev == null ? prev : { ...prev, data: prev.data.map((o) => (o.id === id ? updated : o)) },
       );
-      if (selectedId === id) setDetail(updated);
+      if (detailId === id) setDetail(updated);
+      // Làm mới danh sách: đơn có thể rời khỏi tab hiện tại sau khi đổi trạng thái.
+      setReloadKey((v) => v + 1);
     } catch (err: unknown) {
-      setError(errMsg(err, "Cập nhật trạng thái thất bại"));
+      push("error", errMsg(err, "Cập nhật trạng thái thất bại."));
     } finally {
       setBusyId(null);
     }
   };
 
-  if (authLoading || loading) {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải đơn hàng...</div>;
-  }
-  if (user == null || user.role !== "SELLER") return null;
-
   return (
-    <div className="mx-auto max-w-5xl p-6">
-      <h1 className="text-xl font-semibold">Đơn hàng của shop</h1>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {STATUSES.map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-3 py-1 text-xs ${
-              status === s
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                : "border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-            }`}
-          >
-            {s === "" ? "Tất cả" : s}
-          </button>
-        ))}
-      </div>
-      {orders == null || orders.data.length === 0 ? (
-        <p className="mt-6 text-sm text-zinc-500">Chưa có đơn hàng nào.</p>
-      ) : (
-        <ul className="mt-6 space-y-3">
-          {orders.data.map((o) => (
-            <li
-              key={o.id}
-              className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-medium">{o.orderCode}</p>
-                  <p className="text-xs text-zinc-500">
-                    Khách: {o.user?.fullName ?? o.userId} · {fmtDate(o.createdAt)}
-                  </p>
-                </div>
-                <span className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
-                  {o.status}
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void refreshDetail(o.id)}
-                    className="text-sm underline"
+    <div className="space-y-6">
+      <PageHeader
+        title="Đơn hàng của shop"
+        description="Theo dõi và cập nhật quy trình giao hàng: Chờ xử lý → Đã đóng gói → Đang giao → Đã đến nơi → Đã giao."
+      />
+
+      <Tabs items={tabItems} active={tab} onChange={(k) => setTab(k as TabKey)} />
+
+      {error != null && <ErrorState message={error} onRetry={() => window.location.reload()} />}
+
+      {loading && orders == null && (
+        <>
+          <LoadingState label="Đang tải đơn hàng..." />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </>
+      )}
+
+      {loading && orders != null && (
+        <div className="space-y-3" aria-busy="true">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      )}
+
+      {!loading && orders != null && orders.data.length === 0 && error == null && (
+        <EmptyState
+          title={tab === "all" ? "Chưa có đơn hàng nào" : `Không có đơn hàng ${TAB_LABELS[tab].toLowerCase()}`}
+          description="Đơn hàng của shop sẽ xuất hiện tại đây sau khi khách thanh toán thành công."
+          icon="🧾"
+        />
+      )}
+
+      {!loading && orders != null && orders.data.length > 0 && (
+        <>
+          <ul className="space-y-3">
+            {orders.data.map((o) => (
+              <li key={o.id}>
+                <Card className="p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">{o.orderCode}</p>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Khách: {o.user?.fullName ?? o.userId} · {fmtDateTime(o.createdAt)}
+                      </p>
+                    </div>
+                    <OrderStatusBadge status={o.status} />
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                    <p className="text-sm font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="outline" size="sm" onClick={() => void openDetail(o.id)}>
+                        Chi tiết
+                      </Button>
+                      {(NEXT_STATUS[o.status] ?? []).map((next) =>
+                        next === "CANCELLED" ? (
+                          <Button
+                            key={next}
+                            variant="danger"
+                            size="sm"
+                            disabled={busyId === o.id}
+                            onClick={() => void updateStatus(o.id, next)}
+                          >
+                            Hủy đơn
+                          </Button>
+                        ) : (
+                          <Button
+                            key={next}
+                            variant="primary"
+                            size="sm"
+                            loading={busyId === o.id}
+                            onClick={() => void updateStatus(o.id, next)}
+                          >
+                            {statusLabel(ORDER_STATUS_LABELS, next)} →
+                          </Button>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                </Card>
+              </li>
+            ))}
+          </ul>
+
+          <Pagination
+            page={orders.meta.page}
+            totalPages={orders.meta.totalPages}
+            total={orders.meta.total}
+            onChange={setPage}
+            unitLabel="đơn hàng"
+          />
+        </>
+      )}
+
+      {/* Detail modal */}
+      <Modal
+        open={detailId != null}
+        onClose={() => {
+          setDetailId(null);
+          setDetail(null);
+          setDetailError(null);
+        }}
+        title="Chi tiết đơn hàng"
+        footer={
+          detail != null && (NEXT_STATUS[detail.status] ?? []).length > 0 ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyId === detail.id}
+                onClick={() => setDetailId(null)}
+              >
+                Đóng
+              </Button>
+              {(NEXT_STATUS[detail.status] ?? []).map((next) =>
+                next === "CANCELLED" ? (
+                  <Button
+                    key={next}
+                    variant="danger"
+                    size="sm"
+                    disabled={busyId === detail.id}
+                    onClick={() => void updateStatus(detail.id, next)}
                   >
-                    Chi tiết
-                  </button>
-                  {(NEXT_STATUS[o.status] ?? []).map((next) => (
-                    <button
-                      key={next}
-                      type="button"
-                      disabled={busyId === o.id}
-                      onClick={() => void updateStatus(o.id, next)}
-                      className="rounded-full bg-zinc-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
-                    >
-                      → {next}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {selectedId === o.id && detail != null && (
-                <ul className="mt-3 space-y-1 border-t border-zinc-100 pt-3 text-sm dark:border-zinc-800">
-                  {(detail.items ?? []).map((item) => (
-                    <li key={item.id} className="flex justify-between gap-2">
+                    Hủy đơn
+                  </Button>
+                ) : (
+                  <Button
+                    key={next}
+                    size="sm"
+                    loading={busyId === detail.id}
+                    onClick={() => void updateStatus(detail.id, next)}
+                  >
+                    {statusLabel(ORDER_STATUS_LABELS, next)} →
+                  </Button>
+                ),
+              )}
+            </>
+          ) : undefined
+        }
+      >
+        {detailLoading && <LoadingState label="Đang tải chi tiết..." />}
+        {!detailLoading && detailError != null && <ErrorState message={detailError} />}
+        {!detailLoading && detail != null && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-sm font-semibold">{detail.orderCode}</span>
+              <OrderStatusBadge status={detail.status} />
+            </div>
+            <p className="text-xs text-zinc-500">
+              Khách: {detail.user?.fullName ?? detail.user?.email ?? detail.userId} · {fmtDateTime(detail.createdAt)}
+            </p>
+
+            <div>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Sản phẩm</h3>
+              <ul className="space-y-2">
+                {(detail.items ?? []).map((item) => (
+                  <li key={item.id} className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-sm dark:bg-zinc-900">
+                    <span className="min-w-0">
+                      {item.productName} <span className="text-zinc-500">× {item.quantity}</span>
+                    </span>
+                    <span className="shrink-0 font-medium">{fmtPrice(item.subtotal)}</span>
+                  </li>
+                ))}
+                {(detail.items ?? []).length === 0 && (
+                  <li className="text-sm text-zinc-500">Không có thông tin sản phẩm.</li>
+                )}
+              </ul>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-zinc-100 pt-3 text-sm dark:border-zinc-900">
+              <span className="text-zinc-500">Tổng cộng</span>
+              <span className="font-semibold text-rose-600">{fmtPrice(detail.totalAmount)}</span>
+            </div>
+
+            {detail.statusHistory != null && detail.statusHistory.length > 0 && (
+              <div>
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Lịch sử trạng thái</h3>
+                <ol className="space-y-1 text-sm">
+                  {detail.statusHistory.map((h) => (
+                    <li key={h.id} className="flex items-center justify-between gap-2 text-zinc-600 dark:text-zinc-400">
                       <span>
-                        {item.productName} × {item.quantity}
+                        {h.fromStatus != null
+                          ? `${statusLabel(ORDER_STATUS_LABELS, h.fromStatus)} → `
+                          : ""}
+                        {statusLabel(ORDER_STATUS_LABELS, h.toStatus)}
                       </span>
-                      <span className="font-medium">{fmtPrice(item.subtotal)}</span>
+                      <span className="shrink-0 text-xs text-zinc-400">{fmtDateTime(h.createdAt)}</span>
                     </li>
                   ))}
-                </ul>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+                </ol>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

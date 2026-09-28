@@ -1,101 +1,182 @@
 "use client";
+
 /* eslint-disable react-hooks/set-state-in-effect */
-
 import { useEffect, useState } from "react";
-import { RequireRole } from "../../../components/require-role";
 import { adminApi, type Shop } from "../../../lib/api";
+import { errMsg, SHOP_STATUS_LABELS } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  Select,
+  Skeleton,
+  Table,
+  TD,
+  TH,
+  useToast,
+} from "../../../components/ui";
 
-export default function AdminShopsPage() {
-  return (
-    <RequireRole role="ADMIN">
-      <AdminShopsInner />
-    </RequireRole>
-  );
+function shopTone(s: string): "neutral" | "success" | "warning" | "error" {
+  if (s === "ACTIVE") return "success";
+  if (s === "PENDING") return "warning";
+  return "error";
 }
 
-function AdminShopsInner() {
+export default function AdminShopsPage() {
+  const { push } = useToast();
   const [shops, setShops] = useState<Shop[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [actingId, setActingId] = useState<string | null>(null);
 
-  const load = async () => {
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void adminApi
+      .shops(filter || undefined)
+      .then((res) => {
+        if (cancelled) return;
+        setShops(res);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(errMsg(err, "Không thể tải danh sách cửa hàng"));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filter]);
+
+  const changeStatus = async (id: string, status: string) => {
+    setActingId(id);
+    setError(null);
     try {
+      await adminApi.updateShopStatus(id, status);
+      push("success", `Đã chuyển cửa hàng sang ${SHOP_STATUS_LABELS[status] ?? status}`);
       const res = await adminApi.shops(filter || undefined);
       setShops(res);
-    } catch (err) {
-      setError(err != null && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Lỗi");
+    } catch (err: unknown) {
+      const m = errMsg(err, "Đổi trạng thái cửa hàng thất bại");
+      setError(m);
+      push("error", m);
+    } finally {
+      setActingId(null);
     }
   };
 
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
-
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-xl font-semibold">Admin — Shops</h1>
-      <div className="mt-4">
-        <select
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="rounded border px-3 py-2 text-sm dark:border-zinc-700"
-        >
-          <option value="">Tất cả trạng thái</option>
-          <option value="PENDING">PENDING</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="SUSPENDED">SUSPENDED</option>
-        </select>
-      </div>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-zinc-50 dark:bg-zinc-900">
-            <tr>
-              <th className="px-4 py-2">Tên</th>
-              <th className="px-4 py-2">Slug</th>
-              <th className="px-4 py-2">Trạng thái</th>
-              <th className="px-4 py-2">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shops.map((s) => (
-              <tr key={s.id} className="border-t border-zinc-200 dark:border-zinc-800">
-                <td className="px-4 py-2">{s.name}</td>
-                <td className="px-4 py-2 text-xs text-zinc-500">{s.slug}</td>
-                <td className="px-4 py-2">{s.status}</td>
-                <td className="px-4 py-2">
-                  <div className="flex flex-wrap gap-1">
-                    {(["PENDING", "ACTIVE", "SUSPENDED"] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={st === s.status}
-                        onClick={() =>
-                          adminApi
-                            .updateShopStatus(s.id, st)
-                            .then(() => load())
-                            .catch((err: { message?: string }) => setError(err?.message ?? "Lỗi"))
-                        }
-                        className="rounded border px-2 py-1 text-xs disabled:opacity-40"
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
-                </td>
-              </tr>
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <PageHeader title="Cửa hàng" description="Duyệt và quản lý trạng thái cửa hàng trên sàn." />
+
+      <Card className="p-4">
+        <div className="max-w-xs">
+          <Select label="Lọc theo trạng thái" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">Tất cả trạng thái</option>
+            <option value="PENDING">Chờ duyệt</option>
+            <option value="ACTIVE">Hoạt động</option>
+            <option value="SUSPENDED">Tạm khóa</option>
+          </Select>
+        </div>
+      </Card>
+
+      {error != null && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
+
+      {loading ? (
+        <>
+          <LoadingState label="Đang tải cửa hàng..." />
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-16 w-full" />
             ))}
-            {shops.length === 0 && (
+          </div>
+        </>
+      ) : shops.length === 0 ? (
+        <EmptyState
+          title="Không có cửa hàng nào"
+          description={filter ? `Không có cửa hàng ở trạng thái “${SHOP_STATUS_LABELS[filter] ?? filter}”.` : "Chưa có cửa hàng nào trong hệ thống."}
+          icon="🏪"
+        />
+      ) : (
+        <>
+          {/* Mobile cards */}
+          <div className="space-y-3 md:hidden">
+            {shops.map((s) => (
+              <Card key={s.id} className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{s.name}</p>
+                    <p className="mt-0.5 text-xs text-zinc-500">/{s.slug}</p>
+                  </div>
+                  <Badge tone={shopTone(s.status)}>{SHOP_STATUS_LABELS[s.status] ?? s.status}</Badge>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {(["PENDING", "ACTIVE", "SUSPENDED"] as const).map((st) => (
+                    <Button
+                      key={st}
+                      size="sm"
+                      variant={st === s.status ? "secondary" : "outline"}
+                      disabled={st === s.status || actingId === s.id}
+                      onClick={() => void changeStatus(s.id, st)}
+                    >
+                      {SHOP_STATUS_LABELS[st]}
+                    </Button>
+                  ))}
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          <Table className="hidden md:block">
+            <thead>
               <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-zinc-500">
-                  Không có shop với trạng thái này.
-                </td>
+                <TH>Tên cửa hàng</TH>
+                <TH>Slug</TH>
+                <TH>Trạng thái</TH>
+                <TH>Thao tác</TH>
               </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {shops.map((s) => (
+                <tr key={s.id}>
+                  <TD className="font-medium text-zinc-900 dark:text-zinc-100">{s.name}</TD>
+                  <TD className="text-xs text-zinc-500">/{s.slug}</TD>
+                  <TD>
+                    <Badge tone={shopTone(s.status)}>{SHOP_STATUS_LABELS[s.status] ?? s.status}</Badge>
+                  </TD>
+                  <TD>
+                    <div className="flex flex-wrap gap-1">
+                      {(["PENDING", "ACTIVE", "SUSPENDED"] as const).map((st) => (
+                        <Button
+                          key={st}
+                          size="sm"
+                          variant={st === s.status ? "secondary" : "outline"}
+                          disabled={st === s.status || actingId === s.id}
+                          onClick={() => void changeStatus(s.id, st)}
+                        >
+                          {SHOP_STATUS_LABELS[st]}
+                        </Button>
+                      ))}
+                    </div>
+                  </TD>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </>
+      )}
+
+      {error != null && shops.length > 0 && (
+        <ErrorState message={error} onRetry={() => setFilter((v) => v)} />
+      )}
     </div>
   );
 }

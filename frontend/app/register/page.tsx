@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAuth } from "../../lib/auth-context";
+import { errMsg } from "../../lib/format";
+import { Alert, Button, Card, Input, PageHeader } from "../../components/ui";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -21,81 +23,65 @@ export default function RegisterPage() {
     try {
       await register(email, password, fullName);
       router.push("/login");
-    } catch (err) {
-      const message =
-        err != null && typeof err === "object" && "message" in err
-          ? String((err as { message: unknown }).message)
-          : "Đăng ký thất bại";
-      setError(message);
-    } finally {
+    } catch (err: unknown) {
+      setError(errMsg(err, "Đăng ký thất bại"));
       setLoading(false);
     }
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 p-6 dark:bg-black">
-      <main className="w-full max-w-sm rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
-          Đăng ký NowMall
-        </h1>
+    <div className="mx-auto flex max-w-md flex-col items-center px-4 py-10 sm:px-6">
+      <div className="w-full">
+        <PageHeader
+          title="Tạo tài khoản NowMall"
+          description="Mua sắm từ nhiều shop, thanh toán VNPAY an toàn và theo dõi đơn hàng minh bạch."
+        />
+      </div>
 
-        <form onSubmit={onSubmit} className="mt-6 space-y-4">
-          <label className="block">
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">Họ và tên</span>
-            <input
-              type="text"
-              required
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-            />
-          </label>
+      <Card className="mt-6 w-full p-6">
+        <form onSubmit={onSubmit} className="space-y-4">
+          <Input
+            label="Họ và tên"
+            type="text"
+            required
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            autoComplete="name"
+          />
 
-          <label className="block">
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">Email</span>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-            />
-          </label>
+          <Input
+            label="Email"
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+          />
 
-          <label className="block">
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">
-              Mật khẩu (tối thiểu 8 ký tự)
-            </span>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-            />
-          </label>
+          <Input
+            label="Mật khẩu (tối thiểu 8 ký tự)"
+            type="password"
+            required
+            minLength={8}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+          />
 
-          {error != null && (
-            <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>
-          )}
+          {error != null && <Alert tone="error">{error}</Alert>}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-full bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
-          >
-            {loading ? "Đang đăng ký..." : "Đăng ký"}
-          </button>
+          <Button type="submit" loading={loading} size="lg" className="w-full">
+            Đăng ký
+          </Button>
         </form>
 
         <p className="mt-4 text-center text-sm text-zinc-500">
           Đã có tài khoản?{" "}
-          <Link href="/login" className="font-medium text-zinc-900 dark:text-zinc-100">
+          <Link href="/login" className="font-medium text-zinc-900 underline hover:text-rose-600 dark:text-zinc-100">
             Đăng nhập
           </Link>
         </p>
-      </main>
+      </Card>
     </div>
   );
 }

@@ -95,7 +95,7 @@ interface InventoryWithProduct extends Inventory {
 
 type QueryParams = Record<string, string | number | boolean | undefined>;
 
-function toQuery(params: QueryParams): string {
+export function toQuery(params: QueryParams): string {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== '' && v !== null) qs.set(k, String(v));
@@ -298,9 +298,25 @@ export interface CheckoutItemEntry {
 
 export interface CheckoutSummary {
   items: CheckoutItemEntry[];
-  shops: { shopId: string; shopName: string; subtotal: string; itemIds: string[] }[];
+  shops: {
+    shopId: string;
+    shopName: string;
+    subtotal: string;
+    itemIds: string[];
+    // Phase 7 backend price breakdown (display-only — backend stays source of truth).
+    sellerDiscount?: string;
+    shippingFee?: string;
+    shippingDiscount?: string;
+    customerPaid?: string;
+  }[];
   subtotal: string;
+  productAmount?: string;
   total: string;
+  customerPaidAmount?: string;
+  sellerDiscountAmount?: string;
+  adminDiscountAmount?: string;
+  shippingFee?: string;
+  shippingDiscountAmount?: string;
   itemCount: number;
   paymentMethod: 'VNPAY';
 }
@@ -542,6 +558,7 @@ export interface Review {
 
 export type ReturnStatus =
   | 'REQUESTED'
+  | 'PENDING'
   | 'APPROVED'
   | 'REJECTED'
   | 'CANCELLED'
@@ -554,6 +571,8 @@ export interface ReturnItem {
   returnId: string;
   orderItemId: string;
   quantity: number;
+  reason?: string;
+  reasonNote?: string | null;
   createdAt: string;
   orderItem?: { id: string; productName: string; unitPrice: string; quantity: number } | null;
 }
@@ -564,6 +583,7 @@ export interface ReturnHistoryEntry {
   fromStatus: ReturnStatus | null;
   toStatus: ReturnStatus;
   changedByUserId: string | null;
+  note?: string | null;
   createdAt: string;
 }
 
@@ -574,9 +594,11 @@ export interface ShopReturn {
   shopId: string;
   reason: string;
   status: ReturnStatus;
+  adminNote?: string | null;
   createdAt: string;
   updatedAt: string;
   items?: ReturnItem[];
+  statusHistory?: ReturnHistoryEntry[];
   history?: ReturnHistoryEntry[];
   order?: { id: string; orderCode: string; status: string } | null;
   shop?: { id: string; name: string; slug: string } | null;

@@ -6,25 +6,56 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ordersApi, returnsApi, reviewsApi, type Order } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
+import { ORDER_STATUS_LABELS, errMsg, fmtDateTime, fmtPrice, statusLabel } from "../../../lib/format";
+import {
+  Alert,
+  Button,
+  Card,
+  ConfirmDialog,
+  ErrorState,
+  LinkButton,
+  LoadingState,
+  OrderStatusBadge,
+  PageHeader,
+  Skeleton,
+  Stars,
+  Textarea,
+} from "../../../components/ui";
 
-function fmtPrice(price: string): string {
-  const n = Number(price);
-  if (Number.isNaN(n)) return price;
-  return n.toLocaleString("vi-VN") + " ₫";
-}
+// Full delivery state machine (spec): PREPARING → PACKED → SHIPPING → ARRIVED → DELIVERED
+const FLOW = ["PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED"] as const;
 
-function fmtDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleString("vi-VN");
-  } catch {
-    return dateStr;
+function StatusTimeline({ order }: { order: Order }) {
+  if (order.status === "CANCELLED") {
+    return (
+      <Alert tone="error">
+        <p className="font-medium">Đơn hàng đã hủy</p>
+        <p className="text-xs">Xem lịch sử trạng thái bên dưới để biết thời điểm hủy.</p>
+      </Alert>
+    );
   }
-}
-
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
+  const idx = FLOW.indexOf(order.status as (typeof FLOW)[number]);
+  if (idx < 0) return null;
+  return (
+    <ol className="flex flex-wrap gap-2" aria-label="Tiến trình giao hàng">
+      {FLOW.map((s, i) => {
+        const done = i <= idx;
+        return (
+          <li
+            key={s}
+            className={`flex-1 min-w-28 rounded-lg border px-3 py-2 text-xs ${
+              done
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : "border-zinc-200 text-zinc-400 dark:border-zinc-800"
+            }`}
+          >
+            <span aria-hidden="true">{done ? "●" : "○"} </span>
+            {statusLabel(ORDER_STATUS_LABELS, s)}
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -35,6 +66,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   // review state (per-order-item) — only for DELIVERED orders
   const [ratings, setRatings] = useState<Record<string, number>>({});
@@ -78,7 +110,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   }, [authLoading, user, router, id]);
 
   const handleCancel = async () => {
-    if (!confirm("Bạn có chắc muốn hủy đơn hàng này?")) return;
+    setConfirmCancel(false);
     setBusy(true);
     setError(null);
     try {
@@ -124,7 +156,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
     setReturnMsg(null);
     try {
       await returnsApi.create({ orderId: order.id, items, reason: returnReason.trim() });
-      setReturnMsg("Đã tạo yêu cầu trả hàng.");
+      setReturnMsg("Đã tạo yêu cầu trả hàng. Theo dõi tại Trả hàng của tôi.");
       setShowReturnForm(false);
       setReturnItems({});
       setReturnReason("");
@@ -136,16 +168,24 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   };
 
   if (authLoading || loading) {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải đơn hàng...</div>;
+    return (
+      <div className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
+        <LoadingState label="Đang tải đơn hàng..." />
+        <Skeleton className="h-32 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
   }
   if (user == null) return null;
   if (error != null && order == null) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
-        <p className="text-sm text-rose-600">{error}</p>
-        <Link href="/orders" className="mt-3 inline-block text-sm underline">
-          Quay lại danh sách
-        </Link>
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+        <ErrorState message={error} onRetry={() => window.location.reload()} />
+        <div className="mt-4 text-center">
+          <Link href="/orders" className="text-sm underline hover:text-zinc-900">
+            Quay lại danh sách đơn hàng
+          </Link>
+        </div>
       </div>
     );
   }
@@ -155,188 +195,203 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const canReturn = order.status === "DELIVERED" || order.status === "ARRIVED";
 
   return (
-    <div className="mx-auto max-w-3xl p-6">
-      <Link href="/orders" className="text-sm text-zinc-500 underline">
-        ← Quay lại danh sách
-      </Link>
-      <h1 className="mt-2 text-xl font-semibold">{order.orderCode}</h1>
-      <p className="text-xs text-zinc-500">
-        Shop: {order.shop?.name ?? order.shopId} · Đặt lúc: {fmtDate(order.createdAt)}
-      </p>
-      <p className="mt-1 text-sm">
-        Trạng thái: <span className="font-semibold">{order.status}</span>
-      </p>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
+    <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6">
+      <PageHeader
+        back={{ href: "/orders", label: "Danh sách đơn hàng" }}
+        title={order.orderCode}
+        description={`Shop: ${order.shop?.name ?? order.shopId} · Đặt lúc ${fmtDateTime(order.createdAt)}`}
+        actions={<OrderStatusBadge status={order.status} />}
+      />
 
-      <h2 className="mt-6 font-medium">Sản phẩm</h2>
-      <ul className="mt-2 space-y-2">
-        {(order.items ?? []).map((item) => (
-          <li
-            key={item.id}
-            className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white p-3 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="font-medium">{item.productName}</p>
-                <p className="text-xs text-zinc-500">
-                  {fmtPrice(item.unitPrice)} × {item.quantity}
+      {error != null && <Alert tone="error">{error}</Alert>}
+
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Tiến trình giao hàng</h2>
+        <div className="mt-3">
+          <StatusTimeline order={order} />
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Sản phẩm</h2>
+        <ul className="mt-3 space-y-3">
+          {(order.items ?? []).map((item) => (
+            <li key={item.id} className="border-t border-zinc-100 pt-3 first:border-0 first:pt-0 dark:border-zinc-900">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="line-clamp-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">{item.productName}</p>
+                  <p className="mt-0.5 text-xs text-zinc-500">
+                    {fmtPrice(item.unitPrice)} × {item.quantity}
+                  </p>
+                </div>
+                <p className="shrink-0 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {fmtPrice(item.subtotal)}
                 </p>
               </div>
-              <p className="shrink-0 font-semibold">{fmtPrice(item.subtotal)}</p>
-            </div>
 
-            {/* inline review form */}
-            {canReview && !reviewed[item.id] && (
-              <div className="rounded-md bg-zinc-50 p-3 dark:bg-zinc-900">
-                <p className="text-xs font-medium">Đánh giá sản phẩm này</p>
-                <div className="mt-2 flex items-center gap-1">
-                  {[1, 2, 3, 4, 5].map((s) => (
+              {/* inline review form */}
+              {canReview && !reviewed[item.id] && (
+                <div className="mt-3 rounded-lg bg-zinc-50 p-3 dark:bg-zinc-900">
+                  <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Đánh giá sản phẩm này</p>
+                  <div className="mt-2">
+                    <Stars
+                      value={ratings[item.id] ?? 5}
+                      onChange={(s) => setRatings((p) => ({ ...p, [item.id]: s }))}
+                    />
+                  </div>
+                  <Textarea
+                    value={contents[item.id] ?? ""}
+                    onChange={(e) => setContents((p) => ({ ...p, [item.id]: e.target.value }))}
+                    placeholder="Nhận xét của bạn (không bắt buộc)"
+                    rows={2}
+                    maxLength={2000}
+                    className="mt-2"
+                  />
+                  <Button
+                    size="sm"
+                    loading={reviewBusy[item.id]}
+                    className="mt-2"
+                    onClick={() => void handleReview(item.id, item.productId)}
+                  >
+                    Gửi đánh giá
+                  </Button>
+                </div>
+              )}
+              {reviewed[item.id] && (
+                <p className="mt-2 text-xs text-emerald-600">✓ Đã đánh giá. Cảm ơn bạn!</p>
+              )}
+
+              {/* return qty selector */}
+              {canReturn && showReturnForm && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-zinc-500">Số lượng trả:</span>
+                  {Array.from({ length: item.quantity + 1 }, (_, n) => n).map((n) => (
                     <button
-                      key={s}
+                      key={n}
                       type="button"
-                      onClick={() => setRatings((p) => ({ ...p, [item.id]: s }))}
-                      className={`text-lg ${
-                        (ratings[item.id] ?? 5) >= s ? "text-amber-500" : "text-zinc-300 dark:text-zinc-700"
+                      onClick={() => setReturnItems((p) => ({ ...p, [item.id]: n }))}
+                      className={`h-7 min-w-7 rounded-full border px-2 ${
+                        (returnItems[item.id] ?? 0) === n
+                          ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+                          : "border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
                       }`}
-                      aria-label={`${s} sao`}
                     >
-                      ★
+                      {n}
                     </button>
                   ))}
                 </div>
-                <textarea
-                  value={contents[item.id] ?? ""}
-                  onChange={(e) => setContents((p) => ({ ...p, [item.id]: e.target.value }))}
-                  placeholder="Nhận xét của bạn (không bắt buộc)"
-                  rows={2}
-                  maxLength={2000}
-                  className="mt-2 w-full rounded-md border border-zinc-300 bg-white p-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
-                />
-                <button
-                  type="button"
-                  disabled={reviewBusy[item.id]}
-                  onClick={() => void handleReview(item.id, item.productId)}
-                  className="mt-2 rounded-full bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
-                >
-                  {reviewBusy[item.id] ? "Đang gửi..." : "Gửi đánh giá"}
-                </button>
-              </div>
-            )}
-            {reviewed[item.id] && (
-              <p className="text-xs text-emerald-600">Đã đánh giá. Cảm ơn bạn!</p>
-            )}
+              )}
+            </li>
+          ))}
+        </ul>
+      </Card>
 
-            {/* return qty selector */}
-            {canReturn && showReturnForm && (
-              <div className="flex items-center gap-2 text-xs">
-                <span>Số lượng trả:</span>
-                {[0, 1, 2, 3].filter((n) => n <= item.quantity).map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setReturnItems((p) => ({ ...p, [item.id]: n }))}
-                    className={`rounded-full border px-2 py-0.5 ${
-                      (returnItems[item.id] ?? 0) === n
-                        ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
-                        : "border-zinc-300"
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
-
-      {reviewMsg != null && <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{reviewMsg}</p>}
+      {reviewMsg != null && (
+        <Alert tone={reviewMsg.startsWith("Đã") ? "success" : "error"}>{reviewMsg}</Alert>
+      )}
 
       {/* return form */}
       {canReturn && (
-        <div className="mt-6">
-          {!showReturnForm ? (
-            <button
-              type="button"
-              onClick={() => setShowReturnForm(true)}
-              className="rounded-full border border-amber-500 px-5 py-1.5 text-sm font-medium text-amber-600"
-            >
-              Yêu cầu trả hàng
-            </button>
-          ) : (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
-              <h3 className="font-medium">Yêu cầu trả hàng</h3>
-              <p className="mt-1 text-xs text-zinc-500">
-                Chọn số lượng trả cho từng sản phẩm ở trên, sau đó nhập lý do và gửi.
+        <Card className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Trả hàng</h2>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                Chọn số lượng trả từng sản phẩm ở mục Sản phẩm, sau đó nhập lý do và gửi.
               </p>
-              <textarea
+            </div>
+            <LinkButton href="/returns/me" variant="ghost" size="sm">
+              Lịch sử trả hàng →
+            </LinkButton>
+          </div>
+          {!showReturnForm ? (
+            <Button variant="outline" className="mt-3" onClick={() => setShowReturnForm(true)}>
+              Yêu cầu trả hàng
+            </Button>
+          ) : (
+            <div className="mt-3 space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
+              <Textarea
                 value={returnReason}
                 onChange={(e) => setReturnReason(e.target.value)}
                 placeholder="Lý do trả hàng (ví dụ: hàng lỗi, giao sai...)"
                 rows={3}
                 maxLength={500}
-                className="mt-3 w-full rounded-md border border-zinc-300 bg-white p-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
+                label="Lý do trả hàng"
               />
-              <div className="mt-3 flex gap-2">
-                <button
-                  type="button"
-                  disabled={returnBusy}
-                  onClick={() => void handleReturn()}
-                  className="rounded-full bg-amber-600 px-5 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-                >
-                  {returnBusy ? "Đang gửi..." : "Gửi yêu cầu"}
-                </button>
-                <button
-                  type="button"
+              <div className="flex gap-2">
+                <Button loading={returnBusy} onClick={() => void handleReturn()}>
+                  Gửi yêu cầu
+                </Button>
+                <Button
+                  variant="ghost"
                   onClick={() => {
                     setShowReturnForm(false);
                     setReturnItems({});
                     setReturnMsg(null);
                   }}
-                  className="rounded-full border px-5 py-1.5 text-sm"
                 >
                   Hủy
-                </button>
+                </Button>
               </div>
-              {returnMsg != null && <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{returnMsg}</p>}
+              {returnMsg != null && <p className="text-sm text-zinc-700 dark:text-zinc-300">{returnMsg}</p>}
             </div>
           )}
           {returnMsg != null && !showReturnForm && (
-            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">{returnMsg}</p>
+            <Alert tone={returnMsg.startsWith("Đã") ? "success" : "error"} className="mt-3">
+              {returnMsg}
+            </Alert>
           )}
-        </div>
+        </Card>
       )}
 
-      <div className="mt-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+      <Card className="p-4">
         <div className="flex justify-between text-sm">
-          <span>Tổng tiền</span>
+          <span className="text-zinc-500">Tổng tiền</span>
           <span className="text-lg font-bold text-rose-600">{fmtPrice(order.totalAmount)}</span>
         </div>
-      </div>
+        <p className="mt-1 text-right text-xs text-zinc-400">Thanh toán online qua VNPAY</p>
+      </Card>
 
       {(order.statusHistory ?? []).length > 0 && (
-        <>
-          <h2 className="mt-6 font-medium">Lịch sử trạng thái</h2>
-          <ol className="mt-2 space-y-1 text-sm text-zinc-600 dark:text-zinc-400">
+        <Card className="p-4">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Lịch sử trạng thái</h2>
+          <ol className="mt-3 space-y-3 border-l border-zinc-200 pl-4 dark:border-zinc-800">
             {(order.statusHistory ?? []).map((h) => (
-              <li key={h.id}>
-                {h.fromStatus ?? "null"} → {h.toStatus} · {fmtDate(h.createdAt)}
+              <li key={h.id} className="relative text-sm">
+                <span
+                  aria-hidden="true"
+                  className="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full bg-zinc-400"
+                />
+                <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                  {h.fromStatus != null
+                    ? `${statusLabel(ORDER_STATUS_LABELS, h.fromStatus)} → ${statusLabel(ORDER_STATUS_LABELS, h.toStatus)}`
+                    : `Tạo đơn · ${statusLabel(ORDER_STATUS_LABELS, h.toStatus)}`}
+                </span>
+                <span className="ml-2 text-xs text-zinc-500">{fmtDateTime(h.createdAt)}</span>
               </li>
             ))}
           </ol>
-        </>
+        </Card>
       )}
 
       {order.status === "PREPARING" && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleCancel()}
-          className="mt-6 rounded-full border border-rose-500 px-5 py-1.5 text-sm font-medium text-rose-600 disabled:opacity-40"
-        >
-          Hủy đơn hàng
-        </button>
+        <div>
+          <Button variant="danger" disabled={busy} onClick={() => setConfirmCancel(true)}>
+            Hủy đơn hàng
+          </Button>
+        </div>
       )}
+
+      <ConfirmDialog
+        open={confirmCancel}
+        title="Hủy đơn hàng?"
+        message="Bạn có chắc muốn hủy đơn hàng này? Hành động không thể hoàn tác."
+        confirmLabel="Hủy đơn"
+        danger
+        loading={busy}
+        onConfirm={() => void handleCancel()}
+        onCancel={() => setConfirmCancel(false)}
+      />
     </div>
   );
 }

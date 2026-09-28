@@ -4,12 +4,8 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { catalogApi, type Product, type Shop } from "../../../lib/api";
-
-function fmtPrice(price: string): string {
-  const n = Number(price);
-  if (Number.isNaN(n)) return price;
-  return n.toLocaleString("vi-VN") + " ₫";
-}
+import { errMsg } from "../../../lib/format";
+import { EmptyState, ErrorState, LoadingState, PageHeader, ProductCard, Skeleton } from "../../../components/ui";
 
 export default function ShopDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -28,9 +24,9 @@ export default function ShopDetailPage({ params }: { params: Promise<{ id: strin
         setProducts(p.data);
         setLoading(false);
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err != null && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Không tìm thấy shop");
+        setError(errMsg(err, "Không tìm thấy shop"));
         setLoading(false);
       });
     return () => {
@@ -38,65 +34,85 @@ export default function ShopDetailPage({ params }: { params: Promise<{ id: strin
     };
   }, [id]);
 
-  if (loading) return <div className="p-8 text-center text-sm text-zinc-500">Đang tải...</div>;
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+        <LoadingState label="Đang tải shop..." />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <Skeleton key={i} className="aspect-[3/4]" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   if (error != null || shop == null) {
     return (
-      <div className="p-8 text-center text-sm">
-        {error ?? "Không tìm thấy shop."}{" "}
-        <Link href="/shops" className="underline">
-          ← Quay lại danh sách shop
-        </Link>
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+        <ErrorState
+          message={error ?? "Không tìm thấy shop."}
+          onRetry={() => window.location.reload()}
+        />
+        <div className="mt-4 text-center">
+          <Link href="/shops" className="text-sm text-zinc-500 underline hover:text-zinc-900">
+            ← Quay lại danh sách shop
+          </Link>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      <Link href="/shops" className="text-sm text-zinc-500 underline">
-        ← Tất cả shops
-      </Link>
-      <div className="mt-4 flex items-center gap-4">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+      <PageHeader back={{ href: "/shops", label: "Tất cả shop" }} title={shop.name} description={shop.description ?? `Shop trên NowMall · /${shop.slug}`} />
+
+      <div className="flex items-center gap-4">
         {shop.logo != null && shop.logo !== "" ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={shop.logo} alt="" className="h-14 w-14 rounded-full object-cover" />
+          <img src={shop.logo} alt={shop.name} className="h-16 w-16 rounded-2xl object-cover" />
         ) : (
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-zinc-100 text-lg dark:bg-zinc-900">
-            S
+          <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-zinc-900 text-xl font-bold text-white dark:bg-zinc-100 dark:text-zinc-900">
+            {shop.name.slice(0, 1).toUpperCase()}
           </div>
         )}
-        <div>
-          <h1 className="text-xl font-semibold">{shop.name}</h1>
-          <p className="text-sm text-zinc-500">/{shop.slug}</p>
+        <div className="min-w-0">
+          <p className="text-sm text-zinc-500">
+            {shop.status === "ACTIVE" ? "● Đang hoạt động" : shop.status === "PENDING" ? "◷ Chờ duyệt" : "■ Tạm khóa"}
+          </p>
+          <p className="mt-1 text-sm text-zinc-500">{products.length} sản phẩm đang hiển thị.</p>
         </div>
       </div>
-      {shop.description != null && (
-        <p className="mt-3 max-w-2xl text-sm text-zinc-600 dark:text-zinc-400">{shop.description}</p>
-      )}
 
-      <h2 className="mt-8 text-lg font-medium">Sản phẩm của shop</h2>
-      <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-        {products.map((p) => (
-          <Link
-            key={p.id}
-            href={`/products/${p.id}`}
-            className="rounded-xl border border-zinc-200 bg-white p-3 hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950"
-          >
-            {p.images != null && p.images.length > 0 ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={p.images[0]!.imageUrl} alt={p.name} className="h-36 w-full rounded-lg object-cover" />
-            ) : (
-              <div className="flex h-36 w-full items-center justify-center rounded-lg bg-zinc-100 text-xs text-zinc-400 dark:bg-zinc-900">
-                Không có ảnh
-              </div>
-            )}
-            <p className="mt-2 line-clamp-2 text-sm font-medium">{p.name}</p>
-            <p className="mt-1 text-sm font-semibold text-rose-600">{fmtPrice(p.price)}</p>
-          </Link>
-        ))}
-      </div>
-      {products.length === 0 && (
-        <p className="mt-4 text-center text-sm text-zinc-500">Shop chưa có sản phẩm active nào.</p>
-      )}
+      <section aria-label={`Sản phẩm của ${shop.name}`}>
+        <PageHeader title="Sản phẩm của shop" />
+        {products.length === 0 ? (
+          <div className="mt-4">
+            <EmptyState
+              title="Shop chưa có sản phẩm"
+              description="Các sản phẩm đang chờ shop đăng bán sẽ xuất hiện tại đây."
+              icon="🛍️"
+            />
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+            {products.map((p) => (
+              <ProductCard
+                key={p.id}
+                href={`/products/${p.id}`}
+                image={p.images?.[0]?.imageUrl ?? null}
+                name={p.name}
+                price={p.price}
+                stockLabel={
+                  p.inventory != null
+                    ? `Còn ${p.inventory.quantity - p.inventory.reservedQuantity}`
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

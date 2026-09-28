@@ -1,75 +1,71 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { sellerApi, type Shop } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { errMsg, fmtDateTime, SHOP_STATUS_LABELS, statusLabel } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Input,
+  LinkButton,
+  LoadingState,
+  PageHeader,
+  Textarea,
+  useToast,
+} from "../../../components/ui";
+
+const SHOP_TONE: Record<string, "warning" | "success" | "error"> = {
+  PENDING: "warning",
+  ACTIVE: "success",
+  SUSPENDED: "error",
+};
 
 type FormState = { name: string; description: string; logo: string };
 
-function TextInput(
-  props: { label: string; value: string; onChange: (v: string) => void; required?: boolean },
-) {
-  return (
-    <label className="block">
-      <span className="text-sm text-zinc-600 dark:text-zinc-400">{props.label}</span>
-      <input
-        value={props.value}
-        required={props.required}
-        onChange={(e) => props.onChange(e.target.value)}
-        className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-      />
-    </label>
-  );
-}
-
 export default function SellerShopPage() {
-  const { user, loading } = useAuth();
+  const { push } = useToast();
   const [shop, setShop] = useState<Shop | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "no-shop" | "blocked">("loading");
+  const [loading, setLoading] = useState(true);
+  const [noShop, setNoShop] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<FormState>({ name: "", description: "", logo: "" });
 
   useEffect(() => {
-    if (loading) return;
-    if (user == null || user.role !== "SELLER") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setState("blocked");
-      return;
-    }
-    sellerApi
+    let cancelled = false;
+    void sellerApi
       .getMyShop()
       .then((s) => {
+        if (cancelled) return;
         setShop(s);
         setForm({ name: s.name, description: s.description ?? "", logo: s.logo ?? "" });
-        setState("ready");
+        setLoading(false);
       })
-      .catch((err: { statusCode?: number; message?: string }) => {
-        if (err?.statusCode === 404) {
-          setState("no-shop");
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const e = err as { statusCode?: number };
+        if (e?.statusCode === 404) {
+          setNoShop(true);
+          setLoading(false);
         } else {
-          setError(err?.message ?? "Lỗi tải shop");
-          setState("ready");
+          setError(errMsg(err, "Không tải được thông tin shop."));
+          setLoading(false);
         }
       });
-  }, [loading, user]);
-
-  if (loading || state === "loading") {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải...</div>;
-  }
-  if (state === "blocked") {
-    return (
-      <div className="p-8 text-center text-sm">
-        Chỉ <span className="font-medium">SELLER</span> mới xem trang này.{" "}
-        <Link href="/login" className="underline">
-          Đăng nhập
-        </Link>{" "}
-        hoặc đăng ký seller (Admin cấp role SELLER).
-      </div>
-    );
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const onSubmit = async (create: boolean) => {
+    if (!form.name.trim()) {
+      push("error", "Vui lòng nhập tên shop.");
+      return;
+    }
+    setSaving(true);
     setError(null);
     try {
       const payload = {
@@ -77,96 +73,131 @@ export default function SellerShopPage() {
         description: form.description.trim() || undefined,
         logo: form.logo.trim() || undefined,
       };
-      if (create) await sellerApi.createShop(payload);
-      else await sellerApi.updateShop(payload);
+      if (create) {
+        await sellerApi.createShop(payload);
+        push("success", "Đã tạo shop.");
+      } else {
+        await sellerApi.updateShop(payload);
+        push("success", "Đã cập nhật shop.");
+      }
       const s = await sellerApi.getMyShop();
       setShop(s);
       setForm({ name: s.name, description: s.description ?? "", logo: s.logo ?? "" });
-      setState("ready");
-    } catch (err) {
-      const message =
-        err != null && typeof err === "object" && "message" in err
-          ? String((err as { message: unknown }).message)
-          : "Thao tác thất bại";
-      setError(message);
+      setNoShop(false);
+    } catch (err: unknown) {
+      const msg = errMsg(err, create ? "Tạo shop thất bại." : "Cập nhật shop thất bại.");
+      setError(msg);
+      push("error", msg);
+    } finally {
+      setSaving(false);
     }
   };
 
-  if (state === "no-shop") {
+  if (loading) {
     return (
-      <div className="mx-auto max-w-lg p-6">
-        <h1 className="text-xl font-semibold">Tạo Shop — Seller</h1>
-        <p className="mt-2 text-sm text-zinc-500">
-          Bạn chưa có Shop. Mỗi SELLER chỉ sở hữu tối đa 1 Shop.
-        </p>
-        <form
-          className="mt-6 space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void onSubmit(true);
-          }}
-        >
-          <TextInput label="Tên Shop" value={form.name} onChange={(v) => setForm((f) => ({ ...f, name: v }))} required />
-          <label className="block">
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">Mô tả</span>
-            <textarea
-              value={form.description}
-              onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-              rows={3}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-            />
-          </label>
-          <TextInput label="Logo URL" value={form.logo} onChange={(v) => setForm((f) => ({ ...f, logo: v }))} />
-          {error != null && <p className="text-sm text-rose-600">{error}</p>}
-          <button type="submit" className="rounded-full bg-zinc-900 px-5 py-2 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-            Tạo Shop
-          </button>
-        </form>
+      <div className="space-y-6">
+        <PageHeader title="Thông tin shop" description="Cài đặt hồ sơ shop — tên, mô tả và logo." />
+        <LoadingState label="Đang tải thông tin shop..." />
+      </div>
+    );
+  }
+
+  if (noShop) {
+    return (
+      <div className="mx-auto max-w-xl space-y-6">
+        <PageHeader title="Tạo Shop" description="Bạn chưa có shop. Mỗi SELLER chỉ sở hữu tối đa 1 shop." />
+        {error != null && <ErrorState message={error} onRetry={() => window.location.reload()} />}
+        <Card className="p-5 sm:p-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onSubmit(true);
+            }}
+            className="space-y-4"
+          >
+            <Input label="Tên Shop *" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Ví dụ: Thời Trang Now" required />
+            <Textarea label="Mô tả" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} rows={3} placeholder="Mô tả ngắn về shop..." />
+            <Input label="Logo URL" value={form.logo} onChange={(e) => setForm((f) => ({ ...f, logo: e.target.value }))} placeholder="https://..." />
+            <Button type="submit" loading={saving}>
+              Tạo Shop
+            </Button>
+          </form>
+        </Card>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-lg p-6">
-      <h1 className="text-xl font-semibold">Shop của tôi</h1>
+    <div className="mx-auto max-w-xl space-y-6">
+      <PageHeader
+        title="Thông tin shop"
+        description="Cập nhật hồ sơ shop — thay đổi sẽ hiển thị ở trang công khai của shop."
+        actions={
+          shop != null && (
+            <>
+              <LinkButton href={`/shops/${shop.id}`} variant="outline" size="sm">
+                Xem trang public
+              </LinkButton>
+            </>
+          )
+        }
+      />
+
       {shop != null && (
-        <p className="mt-2 text-sm text-zinc-500">
-          Trạng thái: <span className="font-medium text-zinc-900 dark:text-zinc-100">{shop.status}</span> · slug {shop.slug}
-        </p>
+        <Card className="p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            {shop.logo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={shop.logo} alt={shop.name} className="h-12 w-12 rounded-xl border border-zinc-200 object-cover dark:border-zinc-800" />
+            ) : (
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-zinc-50 text-sm text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900">
+                LOGO
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-zinc-900 dark:text-zinc-100">{shop.name}</p>
+              <p className="text-xs text-zinc-500">slug: {shop.slug}</p>
+            </div>
+            <Badge tone={SHOP_TONE[shop.status] ?? "neutral"} className="ml-auto">
+              {statusLabel(SHOP_STATUS_LABELS, shop.status)}
+            </Badge>
+          </div>
+          <p className="mt-2 text-xs text-zinc-400">Tạo {fmtDateTime(shop.createdAt)} · Cập nhật {fmtDateTime(shop.updatedAt)}</p>
+          {shop.status === "PENDING" && (
+            <Alert tone="warning">
+              Shop đang chờ duyệt. Bạn vẫn có thể chỉnh sửa thông tin trước khi được kích hoạt.
+            </Alert>
+          )}
+          {shop.status === "SUSPENDED" && (
+            <Alert tone="error">Shop đang bị tạm khóa. Liên hệ quản trị để được hỗ trợ.</Alert>
+          )}
+        </Card>
       )}
-      <form
-        className="mt-6 space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSubmit(false);
-        }}
-      >
-        <TextInput label="Tên Shop" value={form.name} onChange={(v) => setForm((f) => ({ ...f, name: v }))} required />
-        <label className="block">
-          <span className="text-sm text-zinc-600 dark:text-zinc-400">Mô tả</span>
-          <textarea
-            value={form.description}
-            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-            rows={3}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
-          />
-        </label>
-        <TextInput label="Logo URL" value={form.logo} onChange={(v) => setForm((f) => ({ ...f, logo: v }))} />
-        {error != null && <p className="text-sm text-rose-600">{error}</p>}
-        <button type="submit" className="rounded-full bg-zinc-900 px-5 py-2 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-          Cập nhật
-        </button>
-      </form>
-      {shop != null && (
-        <div className="mt-4 flex gap-3">
-          <Link href={`/shops/${shop.id}`} className="text-sm underline">
-            Xem trang public
-          </Link>
-          <Link href="/seller/products" className="text-sm underline">
-            Quản lý sản phẩm
-          </Link>
-        </div>
-      )}
+
+      {error != null && <ErrorState message={error} onRetry={() => window.location.reload()} />}
+
+      <Card className="p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Chỉnh sửa thông tin</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onSubmit(false);
+          }}
+          className="mt-4 space-y-4"
+        >
+          <Input label="Tên Shop *" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} required />
+          <Textarea label="Mô tả" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} rows={3} placeholder="Mô tả ngắn về shop..." />
+          <Input label="Logo URL" value={form.logo} onChange={(e) => setForm((f) => ({ ...f, logo: e.target.value }))} placeholder="https://..." />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" loading={saving}>
+              Cập nhật
+            </Button>
+            <LinkButton href="/seller/products" variant="outline" size="sm">
+              Quản lý sản phẩm
+            </LinkButton>
+          </div>
+        </form>
+      </Card>
     </div>
   );
 }

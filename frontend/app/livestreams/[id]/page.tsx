@@ -4,15 +4,22 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
-import { livestreamsApi, type Livestream } from "../../../lib/api";
+import { catalogApi, livestreamsApi, type Product, type Livestream } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
 import { useLivestream } from "../../../hooks/use-livestream";
-
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+import { errMsg } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  Input,
+  LinkButton,
+  LoadingState,
+  PageHeader,
+  Skeleton,
+} from "../../../components/ui";
 
 export default function LivestreamRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -22,6 +29,7 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [pinnedProduct, setPinnedProduct] = useState<Product | null>(null);
   const live = useLivestream(user != null ? id : null);
 
   useEffect(() => {
@@ -48,20 +56,45 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [id, user]);
 
+  // Resolve pinned product id → real product name (display only).
+  useEffect(() => {
+    const pid = live.pinnedProductId;
+    if (pid == null) {
+      setPinnedProduct(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void catalogApi
+      .productById(pid)
+      .then((p) => {
+        if (!cancelled) setPinnedProduct(p);
+      })
+      .catch(() => {
+        if (!cancelled) setPinnedProduct(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [live.pinnedProductId]);
+
   if (loading) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-8">
-        <p className="text-sm text-zinc-500">Đang tải…</p>
+      <div className="mx-auto max-w-3xl space-y-4 px-4 py-6 sm:px-6">
+        <LoadingState label="Đang tải phòng livestream..." />
+        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
     );
   }
   if (error != null || stream == null) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-8">
-        <p className="text-sm text-red-600">{error ?? "Không tìm thấy livestream."}</p>
-        <Link href="/livestreams" className="mt-4 inline-block text-sm underline">
-          Quay lại danh sách
-        </Link>
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+        <ErrorState message={error ?? "Không tìm thấy livestream."} onRetry={() => window.location.reload()} />
+        <div className="mt-4 text-center">
+          <Link href="/livestreams" className="text-sm text-zinc-500 underline hover:text-zinc-900">
+            Quay lại danh sách livestream
+          </Link>
+        </div>
       </div>
     );
   }
@@ -76,92 +109,143 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
   };
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8">
-      <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">{stream.title}</h1>
-      <p className="mt-1 text-sm text-zinc-500">
-        {stream.type} · {stream.status} · 👁{" "}
-        {live.viewerCount ?? "—"} · ❤ {live.likeCount ?? "—"}
-      </p>
+    <div className="mx-auto max-w-4xl space-y-4 px-4 py-6 sm:px-6">
+      <PageHeader
+        back={{ href: "/livestreams", label: "Danh sách livestream" }}
+        title={stream.title}
+        description={`${stream.type === "SUPER" ? "Super Live" : "Livestream shop"} · ${stream.shop?.name ?? "NowMall"} · ${stream.status}`}
+        actions={<Badge tone={stream.status === "LIVE" ? "error" : "neutral"}>{stream.status === "LIVE" ? "● LIVE" : stream.status}</Badge>}
+      />
+
+      {/* Viewer bar (no video player in this phase) */}
+      <Card className="flex flex-wrap items-center gap-3 p-4">
+        <span className="text-sm text-zinc-600 dark:text-zinc-400">
+          👁 <span aria-live="polite">{live.viewerCount ?? "—"}</span> người xem
+        </span>
+        <span className="text-sm text-zinc-600 dark:text-zinc-400">
+          ❤ <span aria-live="polite">{live.likeCount ?? "—"}</span> lượt thích
+        </span>
+        {user != null && (
+          <span className={`ml-auto text-xs ${live.connected ? "text-emerald-600" : "text-zinc-500"}`}>
+            {live.connected ? "● Đã kết nối realtime" : "○ Đang kết nối realtime…"}
+          </span>
+        )}
+      </Card>
+
       {live.pinnedProductId != null && (
-        <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
-          📌 Sản phẩm đang ghim: {live.pinnedProductId}
-        </p>
-      )}
-      {live.error != null && <p className="mt-2 text-sm text-red-600">{live.error}</p>}
-      {!live.connected && user != null && (
-        <p className="mt-2 text-sm text-zinc-500">Đang kết nối realtime…</p>
+        <Card className="border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                📌 Sản phẩm đang ghim
+              </p>
+              <p className="mt-1 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                {pinnedProduct != null ? pinnedProduct.name : "Đang tải sản phẩm..."}
+              </p>
+              {pinnedProduct != null && (
+                <p className="text-sm font-semibold text-rose-600">
+                  {Number(pinnedProduct.price).toLocaleString("vi-VN")} ₫
+                </p>
+              )}
+            </div>
+            {pinnedProduct != null && (
+              <LinkButton href={`/products/${pinnedProduct.id}`} variant="outline" size="sm">
+                Xem sản phẩm
+              </LinkButton>
+            )}
+          </div>
+        </Card>
       )}
 
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
+      {live.error != null && <Alert tone="error">{live.error}</Alert>}
+      {user == null && (
+        <Alert tone="info">
+          Đăng nhập để tham gia bình luận, thích livestream và mua sản phẩm ghim.{" "}
+          <Link href="/login" className="font-medium underline">
+            Đăng nhập
+          </Link>
+        </Alert>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        <Button
           onClick={() => live.like(id)}
-          className="rounded-md bg-rose-600 px-4 py-1.5 text-sm font-medium text-white"
+          disabled={user == null}
+          className="bg-rose-600 text-white hover:bg-rose-700"
         >
           ❤ Thích
-        </button>
-        <button
-          type="button"
-          onClick={() => live.unlike(id)}
-          className="rounded-md border border-zinc-300 px-4 py-1.5 text-sm"
-        >
+        </Button>
+        <Button variant="outline" onClick={() => live.unlike(id)} disabled={user == null}>
           Bỏ thích
-        </button>
+        </Button>
       </div>
 
-      <ul className="mt-6 space-y-3">
-        {live.comments.map((c) => (
-          <li key={c.id} className="rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
-            <p className="text-sm font-medium">{c.user?.fullName ?? c.userId}</p>
-            <p className="mt-1 text-sm">{c.content}</p>
-            <button
-              type="button"
-              onClick={() => setReplyTo(c.id)}
-              className="mt-1 text-xs text-zinc-500 underline"
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          Bình luận ({live.comments.length})
+        </h2>
+        <ul className="mt-3 max-h-96 space-y-3 overflow-y-auto">
+          {live.comments.length === 0 && (
+            <li className="text-sm text-zinc-500">Chưa có bình luận. Hãy là người đầu tiên!</li>
+          )}
+          {live.comments.map((c) => (
+            <li
+              key={c.id}
+              className={`rounded-lg border p-3 ${
+                replyTo === c.id
+                  ? "border-zinc-400 bg-zinc-50 dark:border-zinc-600 dark:bg-zinc-900"
+                  : "border-zinc-200 dark:border-zinc-800"
+              }`}
             >
-              Trả lời
-            </button>
-          </li>
-        ))}
-      </ul>
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                {c.user?.fullName ?? c.userId}
+              </p>
+              <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">{c.content}</p>
+              {user != null && (
+                <button
+                  type="button"
+                  onClick={() => setReplyTo(c.id)}
+                  className="mt-1 text-xs text-zinc-500 underline hover:text-zinc-900"
+                >
+                  Trả lời
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
 
-      {user != null ? (
-        <div className="mt-4 flex gap-2">
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") send();
-            }}
-            placeholder={replyTo != null ? "Trả lời bình luận…" : "Bình luận (1–500 ký tự)…"}
-            maxLength={500}
-            className="flex-1 rounded-md border border-zinc-300 px-3 py-1.5 text-sm"
-          />
-          <button
-            type="button"
-            onClick={send}
-            className="rounded-md bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white"
-          >
-            Gửi
-          </button>
-        </div>
-      ) : (
-        <p className="mt-4 text-sm text-zinc-500">
-          <Link href="/login" className="underline">
-            Đăng nhập
-          </Link>{" "}
-          để bình luận.
-        </p>
-      )}
-      {replyTo != null && (
-        <button
-          type="button"
-          onClick={() => setReplyTo(null)}
-          className="mt-2 text-xs text-zinc-500 underline"
-        >
-          Hủy trả lời
-        </button>
-      )}
+        {user != null ? (
+          <div className="mt-4 space-y-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+            {replyTo != null && (
+              <div className="flex items-center justify-between text-xs text-zinc-500">
+                <span>Đang trả lời một bình luận</span>
+                <button type="button" onClick={() => setReplyTo(null)} className="underline">
+                  Hủy trả lời
+                </button>
+              </div>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="live-comment" className="sr-only">
+                Bình luận
+              </label>
+              <Input
+                id="live-comment"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") send();
+                }}
+                placeholder={replyTo != null ? "Trả lời bình luận…" : "Bình luận (1–500 ký tự)…"}
+                maxLength={500}
+                className="flex-1"
+              />
+              <Button onClick={send} disabled={draft.trim() === ""}>
+                Gửi
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Card>
     </div>
   );
 }

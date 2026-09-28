@@ -1,205 +1,260 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { livestreamsApi, sellerApi, type Livestream, type Shop } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { errMsg, fmtDateTime, LIVESTREAM_STATUS_LABELS, statusLabel } from "../../../lib/format";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  LinkButton,
+  LoadingState,
+  PageHeader,
+  Skeleton,
+  Tabs,
+  Textarea,
+  useToast,
+} from "../../../components/ui";
 
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+const STATUS_TONE: Record<string, "neutral" | "success" | "error"> = {
+  SCHEDULED: "neutral",
+  LIVE: "success",
+  ENDED: "neutral",
+};
+
+type FilterKey = "all" | "SCHEDULED" | "LIVE" | "ENDED";
+const ORDER: FilterKey[] = ["all", "SCHEDULED", "LIVE", "ENDED"];
+const LABELS: Record<FilterKey, string> = {
+  all: "Tất cả",
+  SCHEDULED: "Đã lên lịch",
+  LIVE: "Đang phát",
+  ENDED: "Đã kết thúc",
+};
 
 export default function SellerLivestreamsPage() {
-  const { user, loading } = useAuth();
+  const { push } = useToast();
   const [shop, setShop] = useState<Shop | null>(null);
-  const [rows, setRows] = useState<Livestream[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "no-shop" | "blocked">("loading");
+  const [rows, setRows] = useState<Livestream[] | null>(null);
+  const [noShop, setNoShop] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [creating, setCreating] = useState(false);
 
-  const load = async (s: Shop) => {
-    const list = await livestreamsApi.list({ shopId: s.id });
-    setRows(list);
-  };
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterKey>("all");
+
+  const load = useCallback(async () => {
+    try {
+      const s = await sellerApi.getMyShop();
+      const list = await livestreamsApi.list({ shopId: s.id });
+      setShop(s);
+      setRows(list);
+    } catch (err: unknown) {
+      const e = err as { statusCode?: number; message?: unknown };
+      if (e?.statusCode === 404) {
+        setNoShop(true);
+      } else {
+        setError(errMsg(err, "Không tải được livestream."));
+        setRows([]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (loading) return;
-    if (user == null || user.role !== "SELLER") {
-      setState("blocked");
-      return;
+    let cancelled = false;
+    void (async () => {
+      if (!cancelled) await load();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [load]);
+
+  const reload = async () => {
+    if (shop == null) return;
+    setError(null);
+    try {
+      setRows(await livestreamsApi.list({ shopId: shop.id }));
+    } catch (err: unknown) {
+      setError(errMsg(err, "Không tải được livestream."));
     }
-    sellerApi
-      .getMyShop()
-      .then((s) => {
-        setShop(s);
-        return load(s);
-      })
-      .then(() => setState("ready"))
-      .catch((err: { statusCode?: number; message?: string }) => {
-        if (err?.statusCode === 404) setState("no-shop");
-        else {
-          setError(err?.message ?? "Lỗi tải livestream");
-          setState("ready");
-        }
-      });
-  }, [loading, user]);
-
-  if (loading || state === "loading") {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải...</div>;
-  }
-  if (state === "blocked") {
-    return (
-      <div className="p-8 text-center text-sm">
-        Chỉ <span className="font-medium">SELLER</span> mới xem trang này.{" "}
-        <Link href="/login" className="underline">
-          Đăng nhập
-        </Link>
-      </div>
-    );
-  }
-  if (state === "no-shop" || shop == null) {
-    return (
-      <div className="p-8 text-center text-sm">
-        Bạn chưa có Shop.{" "}
-        <Link href="/seller/shop" className="underline">
-          Tạo shop trước
-        </Link>{" "}
-        để mở livestream.
-      </div>
-    );
-  }
-
-  const reload = () => {
-    load(shop).catch((err: unknown) => setError(errMsg(err, "Lỗi tải livestream")));
   };
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (shop == null || title.trim() === "") return;
-    setBusy(true);
+    if (shop == null) return;
+    if (title.trim() === "") {
+      push("error", "Vui lòng nhập tiêu đề livestream.");
+      return;
+    }
+    setCreating(true);
     setError(null);
     try {
       await livestreamsApi.sellerCreate(shop.id, {
         title: title.trim(),
         description: description.trim() || undefined,
+        scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
       });
+      push("success", "Đã tạo livestream.");
       setTitle("");
       setDescription("");
-      reload();
-    } catch (err) {
-      setError(errMsg(err, "Tạo livestream thất bại"));
+      setScheduledAt("");
+      await reload();
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Tạo livestream thất bại."));
     } finally {
-      setBusy(false);
+      setCreating(false);
     }
   };
 
   const transition = async (id: string, action: "start" | "end") => {
     if (shop == null) return;
-    setBusy(true);
-    setError(null);
+    setBusyId(id);
     try {
       if (action === "start") await livestreamsApi.sellerStart(shop.id, id);
       else await livestreamsApi.sellerEnd(shop.id, id);
-      reload();
-    } catch (err) {
-      setError(errMsg(err, action === "start" ? "Bắt đầu thất bại" : "Kết thúc thất bại"));
+      push("success", action === "start" ? "Đã bắt đầu phát trực tiếp." : "Đã kết thúc livestream.");
+      await reload();
+    } catch (err: unknown) {
+      push("error", errMsg(err, action === "start" ? "Bắt đầu thất bại." : "Kết thúc thất bại."));
     } finally {
-      setBusy(false);
+      setBusyId(null);
     }
   };
 
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Livestream" description="Tạo và điều khiển các buổi phát trực tiếp của shop." />
+        <LoadingState label="Đang tải livestream..." />
+        <Skeleton className="h-28 w-full" />
+      </div>
+    );
+  }
+
+  if (noShop) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Livestream" description="Tạo và điều khiển các buổi phát trực tiếp của shop." />
+        <EmptyState
+          title="Bạn chưa có Shop"
+          description="Tạo shop trước khi mở livestream cho shop của mình."
+          icon="📡"
+          action={<LinkButton href="/seller/shop">Tạo shop</LinkButton>}
+        />
+      </div>
+    );
+  }
+
+  const filtered = (rows ?? []).filter((s) => filter === "all" || s.status === filter);
+
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8">
-      <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">
-        Livestreams của shop
-      </h1>
+    <div className="space-y-6">
+      <PageHeader
+        title="Livestream"
+        description={`Livestream của shop ${shop?.name ?? ""}. Lên lịch, bắt đầu và kết thúc buổi phát.`}
+      />
 
-      <form onSubmit={(e) => void create(e)} className="mt-6 space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Tiêu đề livestream (1–200 ký tự)"
-          maxLength={200}
-          required
-          className="w-full rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-transparent"
+      {error != null && <ErrorState message={error} onRetry={() => void reload()} />}
+
+      {/* Create form */}
+      <Card className="p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Tạo livestream mới</h2>
+        <form onSubmit={(e) => void create(e)} className="mt-3 space-y-3">
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Tiêu đề livestream (1–200 ký tự)"
+            maxLength={200}
+            aria-label="Tiêu đề livestream"
+            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:placeholder:text-zinc-500"
+          />
+          <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Mô tả (tùy chọn)" rows={2} />
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="block">
+              <span className="mb-1.5 block text-sm font-medium text-zinc-700 dark:text-zinc-300">Lên lịch phát (tùy chọn)</span>
+              <input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+                className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <Button type="submit" loading={creating}>
+              Tạo livestream
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      {/* Filter */}
+      <Tabs items={ORDER.map((k) => ({ key: k, label: LABELS[k] }))} active={filter} onChange={(k) => setFilter(k as FilterKey)} />
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          title={filter === "all" ? "Chưa có livestream nào" : `Không có livestream ${LABELS[filter].toLowerCase()}`}
+          description="Tạo livestream mới để giới thiệu sản phẩm trực tiếp cho khách hàng."
+          icon="📡"
         />
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="Mô tả (tùy chọn)"
-          rows={2}
-          maxLength={2000}
-          className="w-full rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-transparent"
-        />
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-md bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-        >
-          Tạo livestream
-        </button>
-      </form>
-
-      {error != null && <p className="mt-3 text-sm text-red-600">{error}</p>}
-
-      <ul className="mt-6 space-y-3">
-        {rows.length === 0 && <p className="text-sm text-zinc-500">Chưa có livestream nào.</p>}
-        {rows.map((s) => (
-          <li key={s.id} className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="font-medium">{s.title}</p>
-                <p className="mt-0.5 text-xs text-zinc-500">
-                  {s.status} · {s.type} · tạo {new Date(s.createdAt).toLocaleString("vi-VN")}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                {s.status === "SCHEDULED" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void transition(s.id, "start")}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                  >
-                    Bắt đầu
-                  </button>
-                )}
-                {s.status === "LIVE" && (
-                  <>
-                    <Link
-                      href={`/livestreams/${s.id}`}
-                      className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700"
-                    >
-                      Vào phòng
+      ) : (
+        <ul className="space-y-3">
+          {filtered.map((s) => (
+            <li key={s.id}>
+              <Card className="p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-zinc-900 dark:text-zinc-100">{s.title}</p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Tạo {fmtDateTime(s.createdAt)}
+                      {s.scheduledAt != null && <> · Lịch: {fmtDateTime(s.scheduledAt)}</>}
+                    </p>
+                    {s.description != null && s.description !== "" && (
+                      <p className="mt-1 line-clamp-2 text-sm text-zinc-600 dark:text-zinc-400">{s.description}</p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {s.status === "LIVE" && <Badge tone="success">● Đang phát</Badge>}
+                    <Badge tone={STATUS_TONE[s.status] ?? "neutral"}>
+                      {statusLabel(LIVESTREAM_STATUS_LABELS, s.status)}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                  {s.status === "SCHEDULED" && (
+                    <Button variant="success" size="sm" loading={busyId === s.id} onClick={() => void transition(s.id, "start")}>
+                      Bắt đầu phát
+                    </Button>
+                  )}
+                  {s.status === "LIVE" && (
+                    <>
+                      <Link href={`/livestreams/${s.id}`} className="inline-flex h-8 items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900">
+                        Vào phòng
+                      </Link>
+                      <Button variant="danger" size="sm" loading={busyId === s.id} onClick={() => void transition(s.id, "end")}>
+                        Kết thúc
+                      </Button>
+                    </>
+                  )}
+                  {s.status === "ENDED" && (
+                    <Link href={`/livestreams/${s.id}`} className="inline-flex h-8 items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900">
+                      Xem lại
                     </Link>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void transition(s.id, "end")}
-                      className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                    >
-                      Kết thúc
-                    </button>
-                  </>
-                )}
-                {s.status === "ENDED" && (
-                  <Link
-                    href={`/livestreams/${s.id}`}
-                    className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700"
-                  >
-                    Xem lại
-                  </Link>
-                )}
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
+                  )}
+                </div>
+              </Card>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

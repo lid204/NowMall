@@ -1,33 +1,44 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ordersApi, type Order, type Paged } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+import { errMsg, fmtDate, fmtPrice } from "../../lib/format";
+import {
+  EmptyState,
+  ErrorState,
+  LinkButton,
+  LoadingState,
+  OrderStatusBadge,
+  PageHeader,
+  Pagination,
+  Skeleton,
+  Tabs,
+} from "../../components/ui";
 
-const STATUSES = ["", "PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED", "CANCELLED"];
+// Business-domain tabs (per spec): Chờ xử lý maps to PREPARING+PACKED; Đang giao to SHIPPING+ARRIVED.
+type TabKey = "all" | "pending" | "shipping" | "delivered" | "cancelled";
 
-function fmtPrice(price: string): string {
-  const n = Number(price);
-  if (Number.isNaN(n)) return price;
-  return n.toLocaleString("vi-VN") + " ₫";
-}
+const TAB_LABELS: Record<TabKey, string> = {
+  all: "Tất cả",
+  pending: "Chờ xử lý",
+  shipping: "Đang giao",
+  delivered: "Đã giao",
+  cancelled: "Đã hủy",
+};
 
-function fmtDate(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleString("vi-VN");
-  } catch {
-    return dateStr;
-  }
-}
+const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
+  all: null,
+  pending: ["PREPARING", "PACKED"],
+  shipping: ["SHIPPING", "ARRIVED"],
+  delivered: ["DELIVERED"],
+  cancelled: ["CANCELLED"],
+};
 
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+const TAB_ORDER: TabKey[] = ["all", "pending", "shipping", "delivered", "cancelled"];
 
 export default function OrdersPage() {
   const { user, loading: authLoading } = useAuth();
@@ -35,7 +46,13 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<Paged<Order> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string>("");
+  const [tab, setTab] = useState<TabKey>("all");
+  const [page, setPage] = useState(1);
+
+  // Reset page when tab changes
+  useEffect(() => setPage(1), [tab]);
+
+  const statuses = TAB_TO_STATUSES[tab];
 
   useEffect(() => {
     if (authLoading) return;
@@ -45,13 +62,30 @@ export default function OrdersPage() {
     }
     let cancelled = false;
     setLoading(true);
-    void ordersApi
-      .list(status ? { status } : {})
+    setError(null);
+    // API filters by single status; fetch w/out status for grouped tabs and filter client-side.
+    // Single-status case (delivered/cancelled) uses the API filter directly.
+    const fetchPage = statuses != null && statuses.length === 1
+      ? ordersApi.list({ status: statuses[0], page, limit: 10 })
+      : ordersApi.list({ page, limit: 20 });
+    void fetchPage
       .then((o) => {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (statuses != null && statuses.length > 1) {
+          const filtered = o.data.filter((ord) => statuses.includes(ord.status));
+          const total = filtered.length;
+          const totalPages = Math.max(1, Math.ceil(total / 10));
+          const start = (page - 1) * 10;
+          setOrders({
+            data: filtered.slice(start, start + 10),
+            meta: { page, limit: 10, total, totalPages },
+          });
+        } else if (statuses != null && statuses.length === 1) {
           setOrders(o);
-          setLoading(false);
+        } else {
+          setOrders(o);
         }
+        setLoading(false);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -62,67 +96,82 @@ export default function OrdersPage() {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, router, status]);
+  }, [authLoading, user, router, statuses, page, tab]);
+
+  const tabItems = useMemo(
+    () => TAB_ORDER.map((k) => ({ key: k, label: TAB_LABELS[k] })),
+    [],
+  );
 
   if (authLoading || loading) {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải đơn hàng...</div>;
+    return (
+      <div className="mx-auto max-w-5xl space-y-4 px-4 py-6 sm:px-6">
+        <LoadingState label="Đang tải đơn hàng..." />
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full" />
+      </div>
+    );
   }
   if (user == null) return null;
 
+  const emptyForTab =
+    orders != null && orders.data.length === 0 ? (
+      <EmptyState
+        title={tab === "all" ? "Chưa có đơn hàng nào" : `Không có đơn hàng ${TAB_LABELS[tab].toLowerCase()}`}
+        description={
+          tab === "all"
+            ? "Đặt hàng qua VNPAY — đơn hàng thanh toán thành công sẽ xuất hiện tại đây."
+            : "Các đơn hàng có trạng thái này sẽ xuất hiện tại đây."
+        }
+        icon="📦"
+        action={<LinkButton href="/products">Tiếp tục mua sắm</LinkButton>}
+      />
+    ) : null;
+
   return (
-    <div className="mx-auto max-w-5xl p-6">
-      <h1 className="text-xl font-semibold">Đơn hàng của tôi</h1>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {STATUSES.map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-3 py-1 text-xs ${
-              status === s
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                : "border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-            }`}
-          >
-            {s === "" ? "Tất cả" : s}
-          </button>
-        ))}
-      </div>
-      {orders == null || orders.data.length === 0 ? (
-        <div className="mt-6 rounded-xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-500 dark:border-zinc-700">
-          Chưa có đơn hàng nào.{" "}
-          <Link href="/products" className="underline">
-            Tiếp tục mua sắm
-          </Link>
-        </div>
-      ) : (
-        <ul className="mt-6 space-y-3">
-          {orders.data.map((o) => (
-            <li
-              key={o.id}
-              className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-medium">{o.orderCode}</p>
-                  <p className="text-xs text-zinc-500">
-                    Shop: {o.shop?.name ?? o.shopId} · {fmtDate(o.createdAt)}
-                  </p>
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+      <PageHeader title="Đơn hàng của tôi" description="Theo dõi trạng thái đơn hàng thanh toán online qua VNPAY." />
+
+      <Tabs items={tabItems} active={tab} onChange={(k: string) => setTab(k as TabKey)} />
+
+      {error != null && <ErrorState message={error} onRetry={() => window.location.reload()} />}
+
+      {emptyForTab}
+
+      {orders != null && orders.data.length > 0 && (
+        <>
+          <ul className="space-y-3">
+            {orders.data.map((o) => (
+              <li
+                key={o.id}
+                className="rounded-xl border border-zinc-200 bg-white p-4 transition hover:border-zinc-400 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">{o.orderCode}</p>
+                    <p className="mt-0.5 text-xs text-zinc-500">
+                      Shop: {o.shop?.name ?? o.shopId} · {fmtDate(o.createdAt)}
+                    </p>
+                  </div>
+                  <OrderStatusBadge status={o.status} />
                 </div>
-                <span className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
-                  {o.status}
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</p>
-                <Link href={`/orders/${o.id}`} className="text-sm underline">
-                  Xem chi tiết
-                </Link>
-              </div>
-            </li>
-          ))}
-        </ul>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                  <p className="text-sm font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</p>
+                  <Link href={`/orders/${o.id}`} className="rounded-full bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900">
+                    Xem chi tiết
+                  </Link>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <Pagination
+            page={orders.meta.page}
+            totalPages={orders.meta.totalPages}
+            total={orders.meta.total}
+            onChange={setPage}
+            unitLabel="đơn hàng"
+          />
+        </>
       )}
     </div>
   );

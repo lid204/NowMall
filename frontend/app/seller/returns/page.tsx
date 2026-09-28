@@ -1,150 +1,261 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 import { sellerReturnsApi, type ShopReturn } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { errMsg, fmtDateTime } from "../../../lib/format";
+import {
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  Pagination,
+  ReturnStatusBadge,
+  Skeleton,
+  Tabs,
+  useToast,
+} from "../../../components/ui";
 
-const STATUSES = ["", "REQUESTED", "APPROVED", "RECEIVED", "COMPLETED", "REJECTED", "CANCELLED"];
+// Status của seller: REQUESTED (chờ duyệt) → APPROVED (đã nhận / chờ hàng) → xong.
+// REJECTED / CANCELLED / REFUNDING / COMPLETED chỉ đọc.
+type TabKey = "all" | "pending" | "processing" | "done" | "rejected";
 
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
-}
+const TAB_LABELS: Record<TabKey, string> = {
+  all: "Tất cả",
+  pending: "Yêu cầu mới",
+  processing: "Đang xử lý",
+  done: "Hoàn tất",
+  rejected: "Từ chối / Hủy",
+};
+
+const TAB_ORDER: TabKey[] = ["all", "pending", "processing", "done", "rejected"];
+
+// null = lấy toàn bộ từ API rồi lọc client-side (API chỉ lọc theo 1 status).
+const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
+  all: null,
+  pending: ["REQUESTED", "PENDING"],
+  processing: ["APPROVED", "RECEIVED", "REFUNDING"],
+  done: ["COMPLETED"],
+  rejected: ["REJECTED", "CANCELLED"],
+};
+
+const PAGE_SIZE = 10;
+const GROUP_FETCH_LIMIT = 100;
+
+type Action = "approve" | "reject" | "received";
+
+const ACTION_LABEL: Record<Action, string> = {
+  approve: "Duyệt",
+  reject: "Từ chối",
+  received: "Xác nhận đã nhận hàng",
+};
 
 export default function SellerReturnsPage() {
-  const { user, loading: authLoading } = useAuth();
-  const router = useRouter();
-  const [rows, setRows] = useState<ShopReturn[]>([]);
+  const { push } = useToast();
+  const [rows, setRows] = useState<ShopReturn[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [status, setStatus] = useState("");
+  const [tab, setTab] = useState<TabKey>("all");
+  const [page, setPage] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
+  const [pendingAction, setPendingAction] = useState<{ id: string; action: Action } | null>(null);
+  const [rowsTotal, setRowsTotal] = useState(0);
+
+  const statuses = TAB_TO_STATUSES[tab];
 
   useEffect(() => {
-    if (authLoading) return;
-    if (user == null || user.role !== "SELLER") {
-      router.replace("/login");
-      return;
-    }
-    setLoading(true);
-    void sellerReturnsApi
-      .list(status ? { status } : {})
-      .then((r) => {
-        setRows(r.data);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        setError(errMsg(err, "Lỗi tải trả hàng"));
-        setLoading(false);
-      });
-  }, [authLoading, user, router, status, refresh]);
+    setPage(1);
+  }, [tab]);
 
-  const mutate = async (id: string, action: "approve" | "reject" | "received") => {
-    setBusyId(id);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
     setError(null);
-    setMsg(null);
+
+    void (async () => {
+      try {
+        let data: ShopReturn[];
+        let total: number;
+        if (statuses == null) {
+          // Tab "Tất cả": API phân trang trực tiếp.
+          const res = await sellerReturnsApi.list({ page, limit: PAGE_SIZE });
+          data = res.data;
+          total = res.meta.total;
+        } else if (statuses.length === 1) {
+          // Tab khớp đúng 1 status → dùng filter của API.
+          const res = await sellerReturnsApi.list({ status: statuses[0], page, limit: PAGE_SIZE });
+          data = res.data;
+          total = res.meta.total;
+        } else {
+          // Tab gộp nhiều status (API chỉ lọc theo 1 status) → tải 1 lần, lọc + phân trang client-side.
+          const res = await sellerReturnsApi.list({ page: 1, limit: GROUP_FETCH_LIMIT });
+          const filtered = res.data.filter((r) => statuses.includes(r.status));
+          const start = (page - 1) * PAGE_SIZE;
+          data = filtered.slice(start, start + PAGE_SIZE);
+          total = filtered.length;
+        }
+        if (cancelled) return;
+        setRows(data);
+        setRowsTotal(total);
+      } catch (err: unknown) {
+        if (cancelled) return;
+        setError(errMsg(err, "Không tải được yêu cầu trả hàng."));
+        setRows([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, statuses, page, refreshKey]);
+
+  const tabItems = useMemo(() => TAB_ORDER.map((k) => ({ key: k, label: TAB_LABELS[k] })), []);
+
+  const confirmMutate = async () => {
+    if (pendingAction == null) return;
+    const { id, action } = pendingAction;
+    setBusyId(id);
     try {
       await sellerReturnsApi[action](id);
-      setMsg("Cập nhật thành công.");
-      setRefresh((v) => v + 1);
+      push("success", `Đã cập nhật: ${ACTION_LABEL[action]}.`);
+      setPendingAction(null);
+      setRefreshKey((v) => v + 1);
     } catch (err: unknown) {
-      setError(errMsg(err, `Thao tác ${action} thất bại`));
+      push("error", errMsg(err, `Thao tác ${ACTION_LABEL[action]} thất bại.`));
     } finally {
       setBusyId(null);
     }
   };
 
-  if (authLoading || loading) return <div className="p-8 text-center text-sm text-zinc-500">Đang tải...</div>;
-  if (user == null || user.role !== "SELLER") return null;
+  const totalPages = Math.max(1, Math.ceil(rowsTotal / PAGE_SIZE));
+
+  const itemSummary = (r: ShopReturn): string => {
+    const items = r.items ?? [];
+    if (items.length === 0) return "";
+    return items.map((i) => `${i.orderItem?.productName ?? i.orderItemId} × ${i.quantity}`).join("; ");
+  };
 
   return (
-    <div className="mx-auto max-w-5xl p-6">
-      <h1 className="text-xl font-semibold">Trả hàng — Shop</h1>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-      {msg != null && <p className="mt-3 text-sm text-emerald-600">{msg}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {STATUSES.map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-3 py-1 text-xs ${
-              status === s
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                : "border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400"
-            }`}
-          >
-            {s === "" ? "Tất cả" : s}
-          </button>
-        ))}
-      </div>
-      {rows.length === 0 ? (
-        <p className="mt-6 text-sm text-zinc-500">Chưa có yêu cầu trả hàng nào.</p>
-      ) : (
-        <ul className="mt-6 space-y-3">
-          {rows.map((r) => (
-            <li
-              key={r.id}
-              className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-medium">{r.order?.orderCode ?? r.orderId}</p>
-                  <p className="text-xs text-zinc-500">
-                    Khách: {r.user?.fullName ?? r.userId} · {new Date(r.createdAt).toLocaleString("vi-VN")}
-                  </p>
-                  <p className="mt-1 text-xs text-zinc-500">Lý do: {r.reason}</p>
-                  {(r.items ?? []).length > 0 && (
-                    <p className="text-xs text-zinc-500">
-                      {r.items!.map((i) => `${i.orderItem?.productName ?? i.orderItemId} × ${i.quantity}`).join("; ")}
-                    </p>
-                  )}
-                </div>
-                <span className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium dark:bg-zinc-800">
-                  {r.status}
-                </span>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {r.status === "REQUESTED" && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busyId === r.id}
-                      onClick={() => void mutate(r.id, "approve")}
-                      className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-                    >
-                      Duyệt
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === r.id}
-                      onClick={() => void mutate(r.id, "reject")}
-                      className="rounded-full bg-rose-600 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-                    >
-                      Từ chối
-                    </button>
-                  </>
-                )}
-                {r.status === "APPROVED" && (
-                  <button
-                    type="button"
-                    disabled={busyId === r.id}
-                    onClick={() => void mutate(r.id, "received")}
-                    className="rounded-full bg-amber-600 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-40"
-                  >
-                    Đã nhận hàng trả
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
+    <div className="space-y-6">
+      <PageHeader
+        title="Trả hàng"
+        description="Duyệt yêu cầu trả hàng của khách, xác nhận đã nhận hàng để chuyển sang bước hoàn tiền."
+      />
+
+      <Tabs items={tabItems} active={tab} onChange={(k) => setTab(k as TabKey)} />
+
+      {error != null && <ErrorState message={error} onRetry={() => setRefreshKey((v) => v + 1)} />}
+
+      {loading && rows == null && (
+        <>
+          <LoadingState label="Đang tải yêu cầu trả hàng..." />
+          <Skeleton className="h-28 w-full" />
+          <Skeleton className="h-28 w-full" />
+        </>
       )}
+
+      {!loading && rows != null && rows.length === 0 && error == null && (
+        <EmptyState
+          title={tab === "all" ? "Chưa có yêu cầu trả hàng nào" : `Không có yêu cầu ${TAB_LABELS[tab].toLowerCase()}`}
+          description="Yêu cầu trả hàng từ khách của shop sẽ xuất hiện tại đây."
+          icon="↩️"
+        />
+      )}
+
+      {rows != null && rows.length > 0 && (
+        <>
+          <ul className="space-y-3">
+            {rows.map((r) => (
+              <li key={r.id}>
+                <Card className="p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {r.order?.orderCode ?? r.orderId}
+                      </p>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Khách: {r.user?.fullName ?? r.userId} · {fmtDateTime(r.createdAt)}
+                      </p>
+                      <p className="mt-2 text-xs text-zinc-500">
+                        <span className="font-medium text-zinc-700 dark:text-zinc-300">Lý do:</span> {r.reason}
+                      </p>
+                      {itemSummary(r) !== "" && (
+                        <p className="mt-0.5 text-xs text-zinc-500">{itemSummary(r)}</p>
+                      )}
+                      {r.refund != null && (
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Hoàn tiền: {r.refund.status} · {r.refund.amount} ₫
+                        </p>
+                      )}
+                    </div>
+                    <ReturnStatusBadge status={r.status} />
+                  </div>
+
+                  {(r.status === "REQUESTED" || (r.status as string) === "PENDING" || r.status === "APPROVED") && (
+                    <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                      {(r.status === "REQUESTED" || (r.status as string) === "PENDING") && (
+                        <>
+                          <Button
+                            variant="success"
+                            size="sm"
+                            loading={busyId === r.id && pendingAction?.action === "approve"}
+                            onClick={() => setPendingAction({ id: r.id, action: "approve" })}
+                          >
+                            Duyệt
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            loading={busyId === r.id && pendingAction?.action === "reject"}
+                            onClick={() => setPendingAction({ id: r.id, action: "reject" })}
+                          >
+                            Từ chối
+                          </Button>
+                        </>
+                      )}
+                      {r.status === "APPROVED" && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={busyId === r.id && pendingAction?.action === "received"}
+                          onClick={() => setPendingAction({ id: r.id, action: "received" })}
+                        >
+                          Đã nhận hàng trả
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </Card>
+              </li>
+            ))}
+          </ul>
+
+          <Pagination page={page} totalPages={totalPages} total={rowsTotal} onChange={setPage} unitLabel="yêu cầu" />
+        </>
+      )}
+
+      <ConfirmDialog
+        open={pendingAction != null}
+        title={pendingAction != null ? `Xác nhận: ${ACTION_LABEL[pendingAction.action]}` : "Xác nhận"}
+        message={
+          pendingAction?.action === "approve"
+            ? "Sau khi duyệt, khách sẽ gửi trả hàng cho shop. Tiếp tục?"
+            : pendingAction?.action === "reject"
+              ? "Yêu cầu trả hàng sẽ bị từ chối. Tiếp tục?"
+              : "Xác nhận đã nhận lại hàng trả — yêu cầu sẽ chuyển sang bước hoàn tiền. Tiếp tục?"
+        }
+        confirmLabel={pendingAction != null ? ACTION_LABEL[pendingAction.action] : "Xác nhận"}
+        danger={pendingAction?.action === "reject"}
+        loading={busyId != null}
+        onConfirm={() => void confirmMutate()}
+        onCancel={() => setPendingAction(null)}
+      />
     </div>
   );
 }

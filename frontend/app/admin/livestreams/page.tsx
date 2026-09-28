@@ -1,25 +1,41 @@
 "use client";
+
 /* eslint-disable react-hooks/set-state-in-effect */
-
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { livestreamsApi, type Livestream } from "../../../lib/api";
-import { useAuth } from "../../../lib/auth-context";
+import { errMsg, fmtDateTime, statusLabel, LIVESTREAM_STATUS_LABELS } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingState,
+  PageHeader,
+  Skeleton,
+  Textarea,
+  useToast,
+} from "../../../components/ui";
 
-function errMsg(err: unknown, fallback: string): string {
-  return err != null && typeof err === "object" && "message" in err
-    ? String((err as { message: unknown }).message)
-    : fallback;
+function liveTone(s: string): "neutral" | "success" | "warning" {
+  if (s === "LIVE") return "success";
+  if (s === "SCHEDULED") return "warning";
+  return "neutral";
 }
 
 export default function AdminLivestreamsPage() {
-  const { user, loading } = useAuth();
+  const { push } = useToast();
   const [rows, setRows] = useState<Livestream[]>([]);
-  const [pageState, setPageState] = useState<"loading" | "ready" | "blocked">("loading");
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [scheduledAt, setScheduledAt] = useState("");
   const [busy, setBusy] = useState(false);
+  const [actingId, setActingId] = useState<string | null>(null);
 
   const load = async () => {
     const list = await livestreamsApi.list({ type: "SUPER" });
@@ -27,32 +43,25 @@ export default function AdminLivestreamsPage() {
   };
 
   useEffect(() => {
-    if (loading) return;
-    if (user == null || user.role !== "ADMIN") {
-      setPageState("blocked");
-      return;
-    }
-    load()
-      .then(() => setPageState("ready"))
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void livestreamsApi
+      .list({ type: "SUPER" })
+      .then((list) => {
+        if (cancelled) return;
+        setRows(list);
+        setLoading(false);
+      })
       .catch((err: unknown) => {
-        setError(errMsg(err, "Lỗi tải Super Live"));
-        setPageState("ready");
+        if (cancelled) return;
+        setError(errMsg(err, "Không thể tải danh sách Super Live"));
+        setLoading(false);
       });
-  }, [loading, user]);
-
-  if (loading || pageState === "loading") {
-    return <div className="p-8 text-center text-sm text-zinc-500">Đang tải...</div>;
-  }
-  if (pageState === "blocked") {
-    return (
-      <div className="p-8 text-center text-sm">
-        Chỉ <span className="font-medium">ADMIN</span> mới xem trang này.{" "}
-        <Link href="/login" className="underline">
-          Đăng nhập
-        </Link>
-      </div>
-    );
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,117 +72,153 @@ export default function AdminLivestreamsPage() {
       await livestreamsApi.adminCreateSuper({
         title: title.trim(),
         description: description.trim() || undefined,
+        scheduledAt: scheduledAt || undefined,
       });
+      push("success", "Đã tạo Super Live");
       setTitle("");
       setDescription("");
+      setScheduledAt("");
       await load();
-    } catch (err) {
-      setError(errMsg(err, "Tạo Super Live thất bại"));
+    } catch (err: unknown) {
+      const m = errMsg(err, "Tạo Super Live thất bại");
+      setError(m);
+      push("error", m);
     } finally {
       setBusy(false);
     }
   };
 
   const transition = async (id: string, action: "start" | "end") => {
-    setBusy(true);
+    setActingId(id);
     setError(null);
     try {
-      if (action === "start") await livestreamsApi.adminStart(id);
-      else await livestreamsApi.adminEnd(id);
+      if (action === "start") {
+        await livestreamsApi.adminStart(id);
+        push("success", "Đã bắt đầu Super Live");
+      } else {
+        await livestreamsApi.adminEnd(id);
+        push("success", "Đã kết thúc Super Live");
+      }
       await load();
-    } catch (err) {
-      setError(errMsg(err, action === "start" ? "Bắt đầu thất bại" : "Kết thúc thất bại"));
+    } catch (err: unknown) {
+      const m = errMsg(err, action === "start" ? "Bắt đầu thất bại" : "Kết thúc thất bại");
+      setError(m);
+      push("error", m);
     } finally {
-      setBusy(false);
+      setActingId(null);
     }
   };
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8">
-      <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">Super Live</h1>
-      <p className="mt-1 text-sm text-zinc-500">Livestream toàn sàn do admin quản lý.</p>
+    <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
+      <PageHeader title="Super Live" description="Livestream toàn sàn do admin tạo, bắt đầu và kết thúc." />
 
-      <form onSubmit={(e) => void create(e)} className="mt-6 space-y-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Tiêu đề Super Live (1–200 ký tự)"
-          maxLength={200}
-          required
-          className="w-full rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-transparent"
+      <Card className="p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Tạo Super Live mới</h2>
+        <form onSubmit={(e) => void create(e)} className="mt-4 space-y-3">
+          <Input
+            label="Tiêu đề *"
+            placeholder="Tiêu đề Super Live (1–200 ký tự)"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={200}
+            required
+          />
+          <Textarea
+            label="Mô tả"
+            placeholder="Mô tả (tùy chọn)"
+            rows={3}
+            maxLength={2000}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+          <Input
+            label="Thời gian lên lịch"
+            type="datetime-local"
+            value={scheduledAt}
+            onChange={(e) => setScheduledAt(e.target.value)}
+            hint="Để trống nếu tạo ngay"
+          />
+          <Button type="submit" loading={busy}>
+            Tạo Super Live
+          </Button>
+        </form>
+      </Card>
+
+      {error != null && (
+        <Alert tone="error" onClose={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
+
+      {loading ? (
+        <>
+          <LoadingState label="Đang tải Super Live..." />
+          <div className="space-y-2">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <Skeleton key={i} className="h-20 w-full" />
+            ))}
+          </div>
+        </>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          title="Chưa có Super Live nào"
+          description="Tạo Super Live đầu tiên bằng biểu mẫu phía trên để phát livestream toàn sàn."
+          icon="🎬"
         />
-        <textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="Mô tả (tùy chọn)"
-          rows={2}
-          maxLength={2000}
-          className="w-full rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700 dark:bg-transparent"
-        />
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-md bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-        >
-          Tạo Super Live
-        </button>
-      </form>
-
-      {error != null && <p className="mt-3 text-sm text-red-600">{error}</p>}
-
-      <ul className="mt-6 space-y-3">
-        {rows.length === 0 && <p className="text-sm text-zinc-500">Chưa có Super Live nào.</p>}
-        {rows.map((s) => (
-          <li key={s.id} className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="font-medium">{s.title}</p>
-                <p className="mt-0.5 text-xs text-zinc-500">
-                  {s.status} · tạo {new Date(s.createdAt).toLocaleString("vi-VN")}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                {s.status === "SCHEDULED" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void transition(s.id, "start")}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                  >
-                    Bắt đầu
-                  </button>
-                )}
-                {s.status === "LIVE" && (
-                  <>
+      ) : (
+        <ul className="space-y-3">
+          {rows.map((s) => (
+            <li key={s.id} className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-medium text-zinc-900 dark:text-zinc-100">{s.title}</p>
+                  {s.description != null && s.description !== "" && (
+                    <p className="mt-0.5 text-xs text-zinc-500">{s.description}</p>
+                  )}
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                    <Badge tone={liveTone(s.status)}>{statusLabel(LIVESTREAM_STATUS_LABELS, s.status)}</Badge>
+                    <span>Tạo {fmtDateTime(s.createdAt)}</span>
+                    {s.scheduledAt != null && <span>Lên lịch {fmtDateTime(s.scheduledAt)}</span>}
+                    {s.startedAt != null && <span>Bắt đầu {fmtDateTime(s.startedAt)}</span>}
+                    {s.endedAt != null && <span>Kết thúc {fmtDateTime(s.endedAt)}</span>}
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  {s.status === "SCHEDULED" && (
+                    <Button size="sm" variant="success" loading={actingId === s.id} onClick={() => void transition(s.id, "start")}>
+                      Bắt đầu
+                    </Button>
+                  )}
+                  {s.status === "LIVE" && (
+                    <>
+                      <Link
+                        href={`/livestreams/${s.id}`}
+                        className="inline-flex h-8 items-center rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-transparent dark:text-zinc-300"
+                      >
+                        Vào phòng
+                      </Link>
+                      <Button size="sm" variant="danger" loading={actingId === s.id} onClick={() => void transition(s.id, "end")}>
+                        Kết thúc
+                      </Button>
+                    </>
+                  )}
+                  {s.status === "ENDED" && (
                     <Link
                       href={`/livestreams/${s.id}`}
-                      className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700"
+                      className="inline-flex h-8 items-center rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-transparent dark:text-zinc-300"
                     >
-                      Vào phòng
+                      Xem lại
                     </Link>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void transition(s.id, "end")}
-                      className="rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                    >
-                      Kết thúc
-                    </button>
-                  </>
-                )}
-                {s.status === "ENDED" && (
-                  <Link
-                    href={`/livestreams/${s.id}`}
-                    className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700"
-                  >
-                    Xem lại
-                  </Link>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          </li>
-        ))}
-      </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {error != null && rows.length > 0 && !loading && <ErrorState message={error} onRetry={() => void load()} />}
     </div>
   );
 }

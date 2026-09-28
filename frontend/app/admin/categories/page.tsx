@@ -1,164 +1,307 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
-import { RequireRole } from "../../../components/require-role";
+/* eslint-disable react-hooks/set-state-in-effect */
+import { useEffect, useMemo, useState } from "react";
 import { adminApi, type Category } from "../../../lib/api";
+import { errMsg } from "../../../lib/format";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingState,
+  PageHeader,
+  Skeleton,
+  Table,
+  TD,
+  TH,
+  useToast,
+} from "../../../components/ui";
 
 export default function AdminCategoriesPage() {
-  return (
-    <RequireRole role="ADMIN">
-      <AdminCategoriesInner />
-    </RequireRole>
-  );
-}
-
-function AdminCategoriesInner() {
+  const { push } = useToast();
   const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<{ name: string; description: string }>({ name: "", description: "" });
   const [editing, setEditing] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const load = async () => {
+    setError(null);
     try {
       const res = await adminApi.categories();
       setCategories(res);
-    } catch (err) {
-      setError(err != null && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Lỗi");
+    } catch (err: unknown) {
+      setError(errMsg(err, "Không thể tải danh mục"));
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
+    let cancelled = false;
+    setLoading(true);
+    void adminApi
+      .categories()
+      .then((res) => {
+        if (cancelled) return;
+        setCategories(res);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(errMsg(err, "Không thể tải danh mục"));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const name = form.name.trim();
+    if (name === "") {
+      push("error", "Tên danh mục không được để trống");
+      return;
+    }
+    setSubmitting(true);
     setError(null);
     try {
       if (editing == null) {
-        await adminApi.createCategory({
-          name: form.name.trim(),
-          description: form.description.trim() || undefined,
-        });
+        await adminApi.createCategory({ name, description: form.description.trim() || undefined });
+        push("success", "Đã tạo danh mục");
       } else {
-        await adminApi.updateCategory(editing, {
-          name: form.name.trim(),
-          description: form.description.trim() || undefined,
-        });
+        await adminApi.updateCategory(editing, { name, description: form.description.trim() || undefined });
+        push("success", "Đã cập nhật danh mục");
       }
       setForm({ name: "", description: "" });
       setEditing(null);
       await load();
-    } catch (err) {
-      setError(err != null && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Lỗi");
+    } catch (err: unknown) {
+      const m = errMsg(err, "Lưu danh mục thất bại");
+      setError(m);
+      push("error", m);
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  return (
-    <div className="mx-auto max-w-6xl p-6">
-      <h1 className="text-xl font-semibold">Admin — Categories</h1>
-      <form onSubmit={submit} className="mt-4 flex max-w-3xl flex-wrap gap-2">
-        <input
-          value={form.name}
-          onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-          placeholder="Tên category"
-          className="w-56 rounded border px-3 py-2 text-sm dark:border-zinc-700"
-        />
-        <input
-          value={form.description}
-          onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-          placeholder="Mô tả"
-          className="w-56 rounded border px-3 py-2 text-sm dark:border-zinc-700"
-        />
-        <button type="submit" className="rounded-full bg-zinc-900 px-4 py-1.5 text-sm text-white dark:bg-zinc-100 dark:text-zinc-900">
-          {editing == null ? "Tạo" : "Cập nhật"}
-        </button>
-        {editing != null && (
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setForm({ name: "", description: "" });
-            }}
-            className="rounded-full border px-4 py-1.5 text-sm"
-          >
-            Hủy
-          </button>
-        )}
-      </form>
-      {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
+  const toggleStatus = async (c: Category) => {
+    const next = c.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+    setBusyId(c.id);
+    setError(null);
+    try {
+      await adminApi.updateCategoryStatus(c.id, next);
+      push("success", next === "ACTIVE" ? "Đã bật danh mục" : "Đã tắt danh mục");
+      await load();
+    } catch (err: unknown) {
+      const m = errMsg(err, "Đổi trạng thái thất bại");
+      setError(m);
+      push("error", m);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
-      <div className="mt-6 overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-zinc-50 dark:bg-zinc-900">
-            <tr>
-              <th className="px-4 py-2">Tên</th>
-              <th className="px-4 py-2">Slug</th>
-              <th className="px-4 py-2">Trạng thái</th>
-              <th className="px-4 py-2">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody>
-            {categories.map((c) => (
-              <tr key={c.id} className="border-t border-zinc-200 dark:border-zinc-800">
-                <td className="px-4 py-2">{c.name}</td>
-                <td className="px-4 py-2 text-xs text-zinc-500">{c.slug}</td>
-                <td className="px-4 py-2">{c.status}</td>
-                <td className="px-4 py-2">
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditing(c.id);
-                        setForm({ name: c.name, description: c.description ?? "" });
-                      }}
-                      className="rounded border px-2 py-1 text-xs"
-                    >
-                      Sửa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        adminApi
-                          .updateCategoryStatus(c.id, c.status === "ACTIVE" ? "INACTIVE" : "ACTIVE")
-                          .then(() => load())
-                          .catch((err: { message?: string }) => setError(err?.message ?? "Lỗi"))
-                      }
-                      className="rounded border px-2 py-1 text-xs"
-                    >
-                      {c.status === "ACTIVE" ? "Tắt" : "Bật"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        adminApi
-                          .deleteCategory(c.id)
-                          .then(() => load())
-                          .catch((err: { message?: string }) => setError(err?.message ?? "Lỗi"))
-                      }
-                      className="rounded border px-2 py-1 text-xs text-rose-600"
-                    >
-                      Xóa
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {categories.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-zinc-500">
-                  Chưa có category.
-                </td>
-              </tr>
+  const doDelete = async () => {
+    if (deleteId == null) return;
+    setBusyId(deleteId);
+    setError(null);
+    try {
+      await adminApi.deleteCategory(deleteId);
+      push("success", "Đã xóa danh mục");
+      await load();
+    } catch (err: unknown) {
+      const m = errMsg(err, "Xóa danh mục thất bại — danh mục đang được sản phẩm sử dụng sẽ chỉ chuyển sang INACTIVE");
+      setError(m);
+      push("error", m);
+    } finally {
+      setBusyId(null);
+      setDeleteId(null);
+    }
+  };
+
+  const editingName = useMemo(
+    () => (editing != null ? categories.find((c) => c.id === editing)?.name ?? "" : ""),
+    [editing, categories],
+  );
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
+      <PageHeader
+        title="Danh mục"
+        description="Quản lý danh mục sản phẩm. Chỉ danh mục ACTIVE hiển thị với khách hàng."
+      />
+
+      <Card className="p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+          {editing == null ? "Tạo danh mục mới" : `Chỉnh sửa: ${editingName}`}
+        </h2>
+        <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Tên danh mục *"
+              placeholder="Ví dụ: Thời trang nam"
+              value={form.name}
+              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+              required
+            />
+            <Input
+              label="Mô tả"
+              placeholder="Mô tả ngắn (tùy chọn)"
+              value={form.description}
+              onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" loading={submitting} disabled={submitting}>
+              {editing == null ? "Tạo danh mục" : "Cập nhật"}
+            </Button>
+            {editing != null && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setEditing(null);
+                  setForm({ name: "", description: "" });
+                }}
+              >
+                Hủy chỉnh sửa
+              </Button>
             )}
-          </tbody>
-        </table>
-      </div>
-      <p className="mt-3 text-xs text-zinc-500">
-        Public chỉ nhìn thấy category ACTIVE. Xóa category đang được dùng sẽ chuyển thành
-        INACTIVE thay vì xóa cứng.
+          </div>
+        </form>
+      </Card>
+
+      {error != null && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
+
+      {loading ? (
+        <>
+          <LoadingState label="Đang tải danh mục..." />
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-14 w-full" />
+            ))}
+          </div>
+        </>
+      ) : categories.length === 0 ? (
+        <EmptyState title="Chưa có danh mục nào" description="Tạo danh mục đầu tiên bằng biểu mẫu phía trên." icon="🏷️" />
+      ) : (
+        <>
+          {/* Mobile */}
+          <div className="space-y-3 xl:hidden">
+            {categories.map((c) => (
+              <Card key={c.id} className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{c.name}</p>
+                    <p className="text-xs text-zinc-500">/{c.slug}</p>
+                    {c.description != null && c.description !== "" && (
+                      <p className="mt-1 text-xs text-zinc-500">{c.description}</p>
+                    )}
+                  </div>
+                  <Badge tone={c.status === "ACTIVE" ? "success" : "neutral"}>{c.status === "ACTIVE" ? "Hoạt động" : "Tạm tắt"}</Badge>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditing(c.id);
+                      setForm({ name: c.name, description: c.description ?? "" });
+                    }}
+                  >
+                    Sửa
+                  </Button>
+                  <Button size="sm" variant="outline" loading={busyId === c.id} onClick={() => void toggleStatus(c)}>
+                    {c.status === "ACTIVE" ? "Tắt" : "Bật"}
+                  </Button>
+                  <Button size="sm" variant="danger" loading={busyId === c.id} onClick={() => setDeleteId(c.id)}>
+                    Xóa
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          <Table className="hidden xl:block">
+            <thead>
+              <tr>
+                <TH>Tên</TH>
+                <TH>Slug</TH>
+                <TH>Trạng thái</TH>
+                <TH>Thao tác</TH>
+              </tr>
+            </thead>
+            <tbody>
+              {categories.map((c) => (
+                <tr key={c.id}>
+                  <TD>
+                    <div>
+                      <p className="font-medium text-zinc-900 dark:text-zinc-100">{c.name}</p>
+                      {c.description != null && c.description !== "" && (
+                        <p className="max-w-xs truncate text-xs text-zinc-500">{c.description}</p>
+                      )}
+                    </div>
+                  </TD>
+                  <TD className="text-xs text-zinc-500">/{c.slug}</TD>
+                  <TD>
+                    <Badge tone={c.status === "ACTIVE" ? "success" : "neutral"}>
+                      {c.status === "ACTIVE" ? "Hoạt động" : "Tạm tắt"}
+                    </Badge>
+                  </TD>
+                  <TD>
+                    <div className="flex flex-wrap gap-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditing(c.id);
+                          setForm({ name: c.name, description: c.description ?? "" });
+                        }}
+                      >
+                        Sửa
+                      </Button>
+                      <Button size="sm" variant="outline" loading={busyId === c.id} onClick={() => void toggleStatus(c)}>
+                        {c.status === "ACTIVE" ? "Tắt" : "Bật"}
+                      </Button>
+                      <Button size="sm" variant="danger" loading={busyId === c.id} onClick={() => setDeleteId(c.id)}>
+                        Xóa
+                      </Button>
+                    </div>
+                  </TD>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </>
+      )}
+
+      {error != null && categories.length > 0 && !loading && <ErrorState message={error} onRetry={() => void load()} />}
+
+      <p className="text-center text-xs text-zinc-400">
+        Chỉ danh mục <span className="font-medium">ACTIVE</span> hiển thị với khách hàng. Danh mục đang được sản phẩm sử dụng khi xóa sẽ tự chuyển sang INACTIVE.
       </p>
+
+      <ConfirmDialog
+        open={deleteId != null}
+        title="Xóa danh mục?"
+        message={`Xóa danh mục “${deleteId != null ? (categories.find((c) => c.id === deleteId)?.name ?? "") : ""}”? Nếu đang được sản phẩm sử dụng, hệ thống sẽ chuyển sang INACTIVE thay vì xóa cứng.`}
+        confirmLabel="Xóa"
+        cancelLabel="Hủy"
+        danger
+        loading={busyId === deleteId}
+        onConfirm={() => void doDelete()}
+        onCancel={() => setDeleteId(null)}
+      />
     </div>
   );
 }

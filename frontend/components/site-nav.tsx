@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "../lib/auth-context";
+import { catalogApi, type Product } from "../lib/api";
+import { fmtPrice } from "../lib/format";
 import { cn, Dropdown, MenuItem } from "./ui";
 
 /**
@@ -19,6 +21,9 @@ export function SiteNav() {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [scrolled, setScrolled] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<Product[] | null>(null);
+  const [searching, setSearching] = useState(false);
   const inWorkspace = pathname.startsWith("/seller") || pathname.startsWith("/admin");
   const isHome = pathname === "/";
 
@@ -30,11 +35,58 @@ export function SiteNav() {
     return () => window.removeEventListener("scroll", onScroll);
   }, [inWorkspace, isHome]);
 
+  // Debounced suggestions from the real catalog API — no fake/trending/history data.
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    const term = search.trim();
+    if (term.length < 2) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      catalogApi
+        .products({ search: term, limit: 5 })
+        .then((r) => {
+          if (!cancelled) {
+            setSuggestions(r.data);
+            setSearching(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSuggestions([]);
+            setSearching(false);
+          }
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [search, searchOpen]);
+
+  // Close panel on Escape / outside pointer-down (listeners cleaned up).
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSearchOpen(false);
+    };
+    const onDown = (e: MouseEvent) => {
+      const el = document.getElementById("nav-search-root");
+      if (el != null && !el.contains(e.target as Node)) setSearchOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [searchOpen]);
+
   if (inWorkspace) return null;
 
   const onSearch = (e: FormEvent) => {
     e.preventDefault();
     const q = search.trim();
+    setSearchOpen(false);
     router.push(q ? `/products?search=${encodeURIComponent(q)}` : "/products");
   };
 
@@ -70,7 +122,12 @@ export function SiteNav() {
         </Link>
 
         {/* Search (desktop inline, mobile full-width) */}
-        <form onSubmit={onSearch} className="order-3 w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-md">
+        <form
+          id="nav-search-root"
+          onSubmit={onSearch}
+          onFocus={() => setSearchOpen(true)}
+          className="relative order-3 w-full sm:order-none sm:w-auto sm:flex-1 sm:max-w-md"
+        >
           <label htmlFor="nav-search" className="sr-only">
             Tìm kiếm sản phẩm
           </label>
@@ -78,8 +135,19 @@ export function SiteNav() {
             <input
               id="nav-search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSearch(v);
+                if (v.trim().length >= 2) setSearching(true);
+                else {
+                  setSuggestions(null);
+                  setSearching(false);
+                }
+                if (!searchOpen && v.length > 0) setSearchOpen(true);
+              }}
+              onFocus={() => setSearchOpen(true)}
               placeholder="Tìm sản phẩm trên NowMall..."
+              autoComplete="off"
               className="h-9 w-full rounded-full border border-zinc-300 bg-zinc-50 pl-9 pr-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-zinc-900/10 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:bg-zinc-950"
             />
             <span
@@ -89,6 +157,75 @@ export function SiteNav() {
               🔍
             </span>
           </div>
+
+          {searchOpen && (
+            <div className="nm-search-panel absolute left-0 right-0 z-50 mx-4 mt-2 max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl sm:mx-0 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="max-h-[50vh] overflow-y-auto p-3">
+                {/* TÌM KIẾM — submit row mirrors the input */}
+                <div className="mb-3 rounded-xl bg-zinc-50 px-3 py-2.5 dark:bg-zinc-900">
+                  <p className="text-[10px] font-semibold uppercase tracking-widest text-zinc-400">Tìm kiếm</p>
+                  {search.trim().length > 0 ? (
+                    <button
+                      type="submit"
+                      className="mt-1.5 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm text-zinc-800 hover:bg-white dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <span className="text-zinc-400">🔍</span>
+                      Tìm “{search.trim()}”
+                    </button>
+                  ) : (
+                    <p className="mt-1 text-xs text-zinc-500">Nhập từ khóa để bắt đầu tìm kiếm.</p>
+                  )}
+                </div>
+
+                {/* Gợi ý từ sản phẩm thực (catalog API) — only if query ≥ 2 chars */}
+                {search.trim().length >= 2 && (
+                  <>
+                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-zinc-400">Gợi ý sản phẩm</p>
+                    {searching ? (
+                      <p className="py-6 text-center text-sm text-zinc-500">Đang tìm…</p>
+                    ) : suggestions == null ? null : suggestions.length === 0 ? (
+                      <p className="rounded-lg bg-zinc-50 py-4 text-center text-sm text-zinc-500 dark:bg-zinc-900">Không có gợi ý phù hợp.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {suggestions.map((p) => (
+                          <li key={p.id}>
+                            <Link
+                              href={`/products/${p.id}`}
+                              onClick={() => setSearchOpen(false)}
+                              className="flex items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-900"
+                            >
+                              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-zinc-100 dark:bg-zinc-900">
+                                {p.images?.[0]?.imageUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img src={p.images[0].imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
+                                ) : (
+                                  <div className="flex h-full items-center justify-center text-[10px] text-zinc-400">–</div>
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">{p.name}</p>
+                                <p className="text-xs text-rose-600">{fmtPrice(p.price)}</p>
+                              </div>
+                              <span aria-hidden="true" className="text-xs text-zinc-400">→</span>
+                            </Link>
+                          </li>
+                        ))}
+                        {/* See all results for the query */}
+                        <li>
+                          <button
+                            type="submit"
+                            className="w-full rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
+                          >
+                            Xem tất cả kết quả cho “{search.trim()}”
+                          </button>
+                        </li>
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </form>
 
         <nav className="flex items-center gap-1" aria-label="Điều hướng chính">

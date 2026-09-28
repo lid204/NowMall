@@ -8,12 +8,13 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { cn } from "./ui";
 
-type RevealVariant = "up" | "fade" | "scale";
+type RevealVariant = "up" | "fade" | "scale" | "mask";
 
 const VARIANT_CLASS: Record<RevealVariant, string> = {
   up: "nm-reveal-up",
   fade: "nm-reveal-fade",
   scale: "nm-reveal-scale",
+  mask: "nm-reveal-mask",
 };
 
 export function Reveal({

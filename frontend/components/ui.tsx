@@ -19,6 +19,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import Link from "next/link";
+import { useParallax } from "./parallax";
 import {
   fmtPrice,
   ORDER_STATUS_LABELS,
@@ -963,15 +964,18 @@ export function ProductCard({
   stockLabel?: string;
   footer?: ReactNode;
 }) {
+  const parallax = useParallax(5, 1.04);
   return (
     <Link
       href={href}
+      {...parallax}
       className="group flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition-all duration-300 hover:-translate-y-1 hover:border-zinc-400 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
     >
       <div className="relative aspect-square overflow-hidden bg-zinc-100 dark:bg-zinc-900">
         {image != null ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
+            data-parallax
             src={image}
             alt={name}
             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
@@ -982,6 +986,13 @@ export function ProductCard({
             Không có ảnh
           </div>
         )}
+        {/* Metadata reveal — desktop hover only; content stays visible on mobile */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 right-0 translate-y-2 bg-gradient-to-t from-black/65 to-transparent px-3 pb-2 pt-6 text-xs font-medium text-white opacity-0 transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100"
+        >
+          Xem chi tiết →
+        </span>
       </div>
       <div className="flex flex-1 flex-col gap-1 p-3">
         <p className="line-clamp-2 text-sm font-medium text-zinc-900 group-hover:underline dark:text-zinc-100">

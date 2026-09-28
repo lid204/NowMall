@@ -6,6 +6,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { catalogApi, toQuery, type Category, type Product } from "../../lib/api";
 import { errMsg } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Input, LoadingState, LinkButton, PageHeader, Pagination, ProductCard, Select, Skeleton } from "../../components/ui";
+import { Reveal } from "../../components/motion";
 
 type Filters = {
   search: string;
@@ -32,6 +33,7 @@ function ProductsInner() {
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [featured, setFeatured] = useState<Product[] | null>(null);
   const [filters, setFilters] = useState<Filters>({
     search: "",
     categoryId: "",
@@ -68,6 +70,23 @@ function ProductsInner() {
       .categories()
       .then(setCategories)
       .catch(() => setCategories([]));
+  }, []);
+
+  // "Featured" strip from real newest-stock data. No trending API exists →
+  // that section is intentionally omitted (never faked).
+  useEffect(() => {
+    let cancelled = false;
+    catalogApi
+      .products({ sort: "newest", limit: 4 })
+      .then((r) => {
+        if (!cancelled) setFeatured(r.data);
+      })
+      .catch(() => {
+        if (!cancelled) setFeatured([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -107,9 +126,42 @@ function ProductsInner() {
     return `Còn ${avail}`;
   };
 
+  const showHero = featured != null && featured.length > 0 && filters.search === "" && filters.categoryId === "" && filters.minPrice === "" && filters.maxPrice === "" && filters.sort === "newest" && filters.page === 1;
+  const activeSearch = filters.search !== "";
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
       <PageHeader title="Khám phá sản phẩm" description="Lọc theo danh mục, mức giá và sắp xếp theo nhu cầu của bạn." />
+
+      {/* Featured (real newest stock, unfiltered first page only) */}
+      {showHero && (
+        <Reveal variant="up" label="Sản phẩm nổi bật">
+          <section aria-label="Sản phẩm nổi bật" className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6 dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="mb-4 flex items-end justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-rose-600">Nổi bật</p>
+                <h2 className="mt-1 text-lg font-bold tracking-tight text-zinc-950 sm:text-xl dark:text-zinc-50">
+                  Mới lên keref
+                </h2>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+              {featured!.map((p, i) => (
+                <Reveal key={p.id} variant="scale" delay={(i % 4) * 70}>
+                  <ProductCard
+                    href={`/products/${p.id}`}
+                    image={p.images?.[0]?.imageUrl ?? null}
+                    name={p.name}
+                    price={p.price}
+                    subtitle={p.shop?.name}
+                    stockLabel={stockLabelFor(p)}
+                  />
+                </Reveal>
+              ))}
+            </div>
+          </section>
+        </Reveal>
+      )}
 
       {/* Filters */}
       <Card className="p-4">
@@ -207,9 +259,18 @@ function ProductsInner() {
 
       {data != null && data.length > 0 && (
         <>
-          <p className="text-sm text-zinc-500">
-            Tìm thấy {total} sản phẩm · trang {Math.min(filters.page, totalPages)} / {totalPages}
-          </p>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+              {activeSearch ? (
+                <>Kết quả cho “<span className="text-zinc-950 dark:text-zinc-50">{filters.search}</span>”</>
+              ) : (
+                <>Tất cả sản phẩm</>
+              )}
+            </p>
+            <p className="text-sm text-zinc-500">
+              {total} sản phẩm · trang {Math.min(filters.page, totalPages)} / {totalPages}
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
             {data.map((p) => (
               <ProductCard

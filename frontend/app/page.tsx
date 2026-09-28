@@ -10,6 +10,7 @@ import { catalogApi, livestreamsApi, type Category, type Livestream, type Produc
 import { errMsg, fmtPrice } from "../lib/format";
 import { EmptyState, ErrorState, LinkButton, ProductCard, Skeleton } from "../components/ui";
 import { Reveal } from "../components/motion";
+import { useMagnetic, useParallax } from "../components/parallax";
 
 /* ── Editorial section header ─────────────────────────────────────── */
 
@@ -54,12 +55,13 @@ function SectionHead({
 
 function Hero() {
   const words = ["SHOP", "THE", "MOMENT"];
+  const mag = useMagnetic(4);
   return (
     <section className="relative overflow-hidden border-b border-zinc-200 bg-zinc-950 text-white dark:border-zinc-800">
-      {/* Decorative background wash */}
+      {/* Decorative background wash — slow Ken Burns drift */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_85%_10%,rgba(225,29,72,0.16),transparent_60%),radial-gradient(80%_60%_at_10%_100%,rgba(255,255,255,0.06),transparent_55%)]"
+        className="nm-kenburns pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_85%_10%,rgba(225,29,72,0.16),transparent_60%),radial-gradient(80%_60%_at_10%_100%,rgba(255,255,255,0.06),transparent_55%)]"
       />
       <div className="relative mx-auto flex max-w-6xl flex-col gap-10 px-4 py-16 sm:px-6 sm:py-20 lg:flex-row lg:items-center lg:gap-16 lg:py-28">
         {/* Copy */}
@@ -87,7 +89,11 @@ function Hero() {
           >
             Khám phá sản phẩm. Xem livestream. Mua sắm theo cách mới.
           </p>
-          <div className="nm-hero-ink mt-8" style={{ animationDelay: "540ms" }}>
+          <div
+            {...mag}
+            className="nm-hero-ink mt-8 inline-block"
+            style={{ animationDelay: "540ms" }}
+          >
             <LinkButton
               href="/products"
               size="lg"
@@ -125,8 +131,13 @@ function Hero() {
 function LiveVisual({ large = false }: { large?: boolean }) {
   return (
     <div
-      className={`relative overflow-hidden bg-gradient-to-br from-zinc-900 via-zinc-800 to-zinc-950 ${large ? "h-56 sm:h-72" : "h-36"}`}
+      className={`relative overflow-hidden bg-zinc-950 ${large ? "h-56 sm:h-72" : "h-36"}`}
     >
+      {/* Slow Ken Burns drift on the gradient field */}
+      <div
+        aria-hidden="true"
+        className="nm-kenburns absolute inset-0 bg-gradient-to-br from-zinc-900 via-zinc-800 to-zinc-950"
+      />
       {/* Broadcast rings — decorative only */}
       <div aria-hidden="true" className="absolute inset-0 flex items-center justify-center">
         <div className="absolute h-40 w-40 rounded-full border border-white/10" />
@@ -137,12 +148,17 @@ function LiveVisual({ large = false }: { large?: boolean }) {
         <span className="nm-live-dot h-1.5 w-1.5 rounded-full bg-white" />
         Live
       </div>
+      {/* Hover overlay — metadata reveal (desktop pointer only via group-hover) */}
+      <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/70 via-transparent to-transparent p-4 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
+        <span className="text-xs font-medium text-white/90">Xem phiên live →</span>
+      </div>
     </div>
   );
 }
 
 function LiveNow({ rows }: { rows: Livestream[] }) {
   const [first, ...rest] = rows;
+  const feature = useParallax(4, 1.03);
   return (
     <section aria-label="Livestream đang diễn ra" className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-16">
       <SectionHead
@@ -165,8 +181,12 @@ function LiveNow({ rows }: { rows: Livestream[] }) {
         <div className="grid gap-4 lg:grid-cols-3">
           {/* Large feature live */}
           <Reveal variant="scale" className="lg:col-span-2">
-            <Link href={`/livestreams/${first!.id}`} className="group block overflow-hidden rounded-2xl border border-zinc-200 bg-white transition-all duration-300 hover:-translate-y-0.5 hover:border-zinc-400 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600">
-              <div className="transition-transform duration-500 group-hover:scale-[1.02]">
+            <Link
+              href={`/livestreams/${first!.id}`}
+              {...feature}
+              className="group block overflow-hidden rounded-2xl border border-zinc-200 bg-white transition-all duration-300 hover:-translate-y-0.5 hover:border-zinc-400 hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
+            >
+              <div data-parallax className="transition-transform duration-500 group-hover:scale-[1.02]">
                 <LiveVisual large />
               </div>
               <div className="p-5">
@@ -222,14 +242,20 @@ function LiveNow({ rows }: { rows: Livestream[] }) {
 function FeatureProduct({ p, reverse }: { p: Product; reverse: boolean }) {
   const image = p.images?.[0]?.imageUrl ?? null;
   const avail = p.inventory != null ? p.inventory.quantity - p.inventory.reservedQuantity : null;
+  const shot = useParallax(5, 1.03);
   return (
-    <Reveal variant="up">
+    <Reveal variant="mask">
       <div className="grid items-center gap-6 overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 sm:gap-10 sm:p-6 lg:grid-cols-2 dark:border-zinc-800 dark:bg-zinc-950">
         <div className={reverse ? "lg:order-2" : undefined}>
-          <Link href={`/products/${p.id}`} className="group block overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-900">
+          <Link
+            href={`/products/${p.id}`}
+            {...shot}
+            className="group block overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-900"
+          >
             {image != null ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
+                data-parallax
                 src={image}
                 alt={p.name}
                 loading="lazy"

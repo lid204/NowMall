@@ -718,6 +718,11 @@ export const livestreamsApi = {
     ),
   adminCreateSuper: (data: { title: string; description?: string; scheduledAt?: string }) =>
     authed<Livestream>("/admin/livestreams/super", { method: "POST", body: JSON.stringify(data) }),
+  adminAttachProduct: (livestreamId: string, productId: string) =>
+    authed<{ id: string; productId: string; isPinned: boolean }>(
+      `/admin/livestreams/${livestreamId}/products/${productId}`,
+      { method: "POST", body: "{}" },
+    ),
   adminStart: (id: string) =>
     authed<Livestream>(`/admin/livestreams/${id}/start`, { method: "PATCH", body: "{}" }),
   adminEnd: (id: string) =>

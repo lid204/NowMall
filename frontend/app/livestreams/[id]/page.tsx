@@ -20,6 +20,7 @@ import {
   PageHeader,
   Skeleton,
 } from "../../../components/ui";
+import { LivestreamPlayer } from "../../../components/livestream-player";
 
 export default function LivestreamRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -117,7 +118,10 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
         actions={<Badge tone={stream.status === "LIVE" ? "error" : "neutral"}>{stream.status === "LIVE" ? "● LIVE" : stream.status}</Badge>}
       />
 
-      {/* Viewer bar (no video player in this phase) */}
+      {/* Player — HLS-ready; explicit "chưa sẵn sàng" until Phase 13 streaming server */}
+      <LivestreamPlayer livestreamId={id} status={stream.status} />
+
+      {/* Realtime status bar (viewer count is real — from Redis presence) */}
       <Card className="flex flex-wrap items-center gap-3 p-4">
         <span className="text-sm text-zinc-600 dark:text-zinc-400">
           👁 <span aria-live="polite">{live.viewerCount ?? "—"}</span> người xem

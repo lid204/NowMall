@@ -711,6 +711,11 @@ export const livestreamsApi = {
       method: "PATCH",
       body: "{}",
     }),
+  sellerAttachProduct: (shopId: string, livestreamId: string, productId: string) =>
+    authed<{ id: string; productId: string; isPinned: boolean }>(
+      `/seller/shops/${shopId}/livestreams/${livestreamId}/products/${productId}`,
+      { method: "POST", body: "{}" },
+    ),
   adminCreateSuper: (data: { title: string; description?: string; scheduledAt?: string }) =>
     authed<Livestream>("/admin/livestreams/super", { method: "POST", body: JSON.stringify(data) }),
   adminStart: (id: string) =>

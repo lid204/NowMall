@@ -15,12 +15,12 @@ import {
   Card,
   ErrorState,
   Input,
-  LinkButton,
   LoadingState,
   PageHeader,
   Skeleton,
 } from "../../../components/ui";
 import { LivestreamPlayer } from "../../../components/livestream-player";
+import { PinnedProductBuy } from "../../../components/pinned-product-buy";
 
 export default function LivestreamRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -137,27 +137,17 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
       </Card>
 
       {live.pinnedProductId != null && (
-        <Card className="border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
-                📌 Sản phẩm đang ghim
-              </p>
-              <p className="mt-1 truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                {pinnedProduct != null ? pinnedProduct.name : "Đang tải sản phẩm..."}
-              </p>
-              {pinnedProduct != null && (
-                <p className="text-sm font-semibold text-rose-600">
-                  {Number(pinnedProduct.price).toLocaleString("vi-VN")} ₫
-                </p>
-              )}
-            </div>
-            {pinnedProduct != null && (
-              <LinkButton href={`/products/${pinnedProduct.id}`} variant="outline" size="sm">
-                Xem sản phẩm
-              </LinkButton>
-            )}
-          </div>
+        <PinnedProductBuy
+          livestreamId={id}
+          pinnedProduct={pinnedProduct}
+          tone={stream.status === "ENDED" ? "ended" : "default"}
+        />
+      )}
+
+      {live.pinnedProductId == null && stream.status !== "ENDED" && (
+        <Card className="border-dashed p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📌 Sản phẩm đang ghim</p>
+          <p className="mt-1 text-sm text-zinc-500">Chưa ghim sản phẩm. Người điều khiển sẽ ghim khi phiên phát có mặt hàng nổi bật.</p>
         </Card>
       )}
 

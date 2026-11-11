@@ -36,16 +36,19 @@ function makeCartItem(overrides: Record<string, unknown> = {}) {
 describe('CheckoutService', () => {
   let prisma: ReturnType<typeof makePrisma>;
   let cartService: { ensureCart: ReturnType<typeof vi.fn> };
+  let addresses: { resolveForCheckout: ReturnType<typeof vi.fn> };
   let shipping: ShippingService;
   let service: CheckoutService;
 
   beforeEach(() => {
     prisma = makePrisma();
     cartService = { ensureCart: vi.fn().mockResolvedValue({ id: 'cart1', userId: 'u1' }) };
+    addresses = { resolveForCheckout: vi.fn().mockResolvedValue(null) };
     shipping = new ShippingService();
-    service = new CheckoutService(prisma as never, cartService as never, shipping);
+    service = new CheckoutService(prisma as never, cartService as never, shipping, addresses as never);
     vi.clearAllMocks();
     cartService.ensureCart.mockResolvedValue({ id: 'cart1', userId: 'u1' });
+    addresses.resolveForCheckout.mockResolvedValue(null);
   });
 
   it('computes total from DB price and ignores any client total', async () => {
@@ -128,5 +131,37 @@ describe('CheckoutService', () => {
   it('rejects invalid cart item ids (must belong to cart)', async () => {
     prisma.cartItem.findMany.mockResolvedValue([makeCartItem({ id: 'ci1' })]);
     await expect(service.prepare('u1', ['ci1', 'other'])).rejects.toThrow(BadRequestException);
+  });
+
+  it('captures the delivery address snapshot for the order', async () => {
+    prisma.cartItem.findMany.mockResolvedValue([makeCartItem({ id: 'ci1' })]);
+    addresses.resolveForCheckout.mockResolvedValue({
+      addressId: 'addr1',
+      receiverName: 'Nguyễn Văn A',
+      phoneNumber: '0900000000',
+      province: 'Hà Nội',
+      district: 'Cầu Giấy',
+      ward: 'Dịch Vọng',
+      streetAddress: 'Số 1 đường Láng',
+    });
+
+    const summary = await service.prepare('u1', ['ci1'], undefined, 'addr1');
+
+    expect(addresses.resolveForCheckout).toHaveBeenCalledWith('u1', 'addr1');
+    expect(summary.shippingAddress).toEqual({
+      addressId: 'addr1',
+      receiverName: 'Nguyễn Văn A',
+      phoneNumber: '0900000000',
+      province: 'Hà Nội',
+      district: 'Cầu Giấy',
+      ward: 'Dịch Vọng',
+      streetAddress: 'Số 1 đường Láng',
+    });
+  });
+
+  it('has no address snapshot when the user has no address', async () => {
+    prisma.cartItem.findMany.mockResolvedValue([makeCartItem({ id: 'ci1' })]);
+    const summary = await service.prepare('u1');
+    expect(summary.shippingAddress).toBeNull();
   });
 });

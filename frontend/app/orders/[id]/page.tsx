@@ -22,8 +22,19 @@ import {
   Textarea,
 } from "../../../components/ui";
 
-// Full delivery state machine (spec): PREPARING → PACKED → SHIPPING → ARRIVED → DELIVERED
-const FLOW = ["PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED"] as const;
+// Full delivery state machine (spec): PREPARING → PACKED → SHIPPING → ARRIVED → DELIVERED → COMPLETED
+const FLOW = ["PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED", "COMPLETED"] as const;
+
+// Return window: 3 days from delivery (server enforces the same rule).
+const RETURN_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+
+function isWithinReturnWindow(order: Order): boolean {
+  const source = order.deliveredAt ?? order.updatedAt;
+  if (source == null) return false;
+  const t = new Date(source).getTime();
+  if (Number.isNaN(t)) return false;
+  return Date.now() - t <= RETURN_WINDOW_MS;
+}
 
 function StatusTimeline({ order }: { order: Order }) {
   if (order.status === "CANCELLED") {
@@ -67,6 +78,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmComplete, setConfirmComplete] = useState(false);
+  const [completeMsg, setCompleteMsg] = useState<string | null>(null);
 
   // review state (per-order-item) — only for DELIVERED orders
   const [ratings, setRatings] = useState<Record<string, number>>({});
@@ -78,6 +91,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   // return state
   const [returnItems, setReturnItems] = useState<Record<string, number>>({});
   const [returnReason, setReturnReason] = useState("");
+  const [evidenceUrls, setEvidenceUrls] = useState<string[]>([]);
   const [returnMsg, setReturnMsg] = useState<string | null>(null);
   const [returnBusy, setReturnBusy] = useState(false);
   const [showReturnForm, setShowReturnForm] = useState(false);
@@ -123,6 +137,22 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
     }
   };
 
+  const handleComplete = async () => {
+    setConfirmComplete(false);
+    setBusy(true);
+    setCompleteMsg(null);
+    setError(null);
+    try {
+      const updated = await ordersApi.complete(id);
+      setOrder(updated);
+      setCompleteMsg("Đã xác nhận nhận hàng. Cảm ơn bạn!");
+    } catch (err: unknown) {
+      setCompleteMsg(errMsg(err, "Xác nhận nhận hàng thất bại"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleReview = async (orderItemId: string, productId: string) => {
     const rating = ratings[orderItemId] ?? 5;
     const content = contents[orderItemId]?.trim() || undefined;
@@ -152,14 +182,36 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       setReturnMsg("Vui lòng nhập lý do trả hàng.");
       return;
     }
+    const urls = evidenceUrls.map((u) => u.trim()).filter((u) => u.length > 0);
+    if (urls.length > 5) {
+      setReturnMsg("Tối đa 5 liên kết minh chứng.");
+      return;
+    }
+    for (const u of urls) {
+      try {
+        const parsed = new URL(u);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("bad protocol");
+        }
+      } catch {
+        setReturnMsg(`Liên kết minh chứng không hợp lệ: ${u}`);
+        return;
+      }
+    }
     setReturnBusy(true);
     setReturnMsg(null);
     try {
-      await returnsApi.create({ orderId: order.id, items, reason: returnReason.trim() });
+      await returnsApi.create({
+        orderId: order.id,
+        items,
+        reason: returnReason.trim(),
+        ...(urls.length > 0 ? { evidenceUrls: urls } : {}),
+      });
       setReturnMsg("Đã tạo yêu cầu trả hàng. Theo dõi tại Trả hàng của tôi.");
       setShowReturnForm(false);
       setReturnItems({});
       setReturnReason("");
+      setEvidenceUrls([]);
     } catch (err: unknown) {
       setReturnMsg(errMsg(err, "Tạo yêu cầu trả hàng thất bại"));
     } finally {
@@ -191,8 +243,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   }
   if (order == null) return null;
 
-  const canReview = order.status === "DELIVERED";
-  const canReturn = order.status === "DELIVERED" || order.status === "ARRIVED";
+  const canReview = order.status === "DELIVERED" || order.status === "COMPLETED";
+  const canReturn = order.status === "DELIVERED" && isWithinReturnWindow(order);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6">
@@ -318,6 +370,49 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                 maxLength={500}
                 label="Lý do trả hàng"
               />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                    Minh chứng (không bắt buộc)
+                  </p>
+                  {evidenceUrls.length < 5 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEvidenceUrls((prev) => [...prev, ""])}
+                    >
+                      + Thêm liên kết
+                    </Button>
+                  )}
+                </div>
+                {evidenceUrls.length === 0 ? (
+                  <p className="text-xs text-zinc-500">Có thể thêm tối đa 5 URL ảnh hoặc video minh chứng.</p>
+                ) : (
+                  evidenceUrls.map((url, index) => (
+                    <div key={index} className="flex gap-2">
+                      <input
+                        type="url"
+                        value={url}
+                        onChange={(e) =>
+                          setEvidenceUrls((prev) => prev.map((value, i) => (i === index ? e.target.value : value)))
+                        }
+                        placeholder={`https://... (minh chứng ${index + 1})`}
+                        className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEvidenceUrls((prev) => prev.filter((_, i) => i !== index))}
+                        aria-label={`Xóa minh chứng ${index + 1}`}
+                      >
+                        Xóa
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
               <div className="flex gap-2">
                 <Button loading={returnBusy} onClick={() => void handleReturn()}>
                   Gửi yêu cầu
@@ -328,6 +423,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                     setShowReturnForm(false);
                     setReturnItems({});
                     setReturnMsg(null);
+                    setEvidenceUrls([]);
                   }}
                 >
                   Hủy
@@ -382,6 +478,26 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
+      {order.status === "DELIVERED" && (
+        <Card className="border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-800 dark:bg-emerald-950/30">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Đã nhận được hàng?</h2>
+          <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+            Xác nhận để hoàn tất đơn. Sau khi hoàn tất, yêu cầu trả hàng sẽ không thể tạo.
+          </p>
+          <Button
+            className="mt-3"
+            loading={busy}
+            onClick={() => setConfirmComplete(true)}
+          >
+            Đã nhận được hàng — Hoàn tất đơn
+          </Button>
+        </Card>
+      )}
+
+      {completeMsg != null && (
+        <Alert tone={completeMsg.startsWith("Đã") ? "success" : "error"}>{completeMsg}</Alert>
+      )}
+
       <ConfirmDialog
         open={confirmCancel}
         title="Hủy đơn hàng?"
@@ -391,6 +507,16 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         loading={busy}
         onConfirm={() => void handleCancel()}
         onCancel={() => setConfirmCancel(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmComplete}
+        title="Xác nhận đã nhận được hàng?"
+        message="Đơn sẽ chuyển sang trạng thái Hoàn tất và không thể yêu cầu trả hàng sau đó."
+        confirmLabel="Hoàn tất đơn"
+        loading={busy}
+        onConfirm={() => void handleComplete()}
+        onCancel={() => setConfirmComplete(false)}
       />
     </div>
   );

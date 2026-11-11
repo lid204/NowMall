@@ -24,7 +24,7 @@ async function bootstrap() {
     }),
   );
   const port = Number(process.env.PORT ?? 3001);
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   console.log(`NowMall backend listening on http://localhost:${port}`);
 }
 await bootstrap();

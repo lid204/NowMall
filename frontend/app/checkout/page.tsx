@@ -1,13 +1,13 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { checkoutApi, paymentsApi, type CheckoutSummary } from "../../lib/api";
+import { addressesApi, checkoutApi, paymentsApi, type CheckoutSummary, type UserAddress } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 import { errMsg, fmtPrice } from "../../lib/format";
-import { Alert, Button, Card, EmptyState, ErrorState, LoadingState } from "../../components/ui";
+import { Alert, Button, Card, EmptyState, ErrorState, Input, LoadingState } from "../../components/ui";
 
 function MoneyRow({
   label,
@@ -42,6 +42,27 @@ function isZero(str?: string): boolean {
   return Number.isNaN(n) || n === 0;
 }
 
+function isCheckoutSummary(value: unknown): value is CheckoutSummary {
+  if (value == null || typeof value !== "object") return false;
+  const summary = value as Partial<CheckoutSummary>;
+  return (
+    Array.isArray(summary.items) &&
+    Array.isArray(summary.shops) &&
+    typeof summary.total === "string" &&
+    typeof summary.subtotal === "string" &&
+    typeof summary.itemCount === "number"
+  );
+}
+
+const EMPTY_ADDRESS_FORM = {
+  receiverName: "",
+  phoneNumber: "",
+  province: "",
+  district: "",
+  ward: "",
+  streetAddress: "",
+};
+
 export default function CheckoutPage() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
@@ -49,6 +70,16 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
+  const payingRef = useRef(false);
+
+  const [addresses, setAddresses] = useState<UserAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(true);
+  const [addressesError, setAddressesError] = useState<string | null>(null);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [addressForm, setAddressForm] = useState(EMPTY_ADDRESS_FORM);
+  const [savingAddress, setSavingAddress] = useState(false);
+  const [addressFormError, setAddressFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (authLoading) return;
@@ -61,10 +92,14 @@ export default function CheckoutPage() {
     void checkoutApi
       .prepare()
       .then((s) => {
-        if (!cancelled) {
-          setSummary(s);
+        if (cancelled) return;
+        if (!isCheckoutSummary(s)) {
+          setError("Máy chủ trả về dữ liệu thanh toán không hợp lệ.");
           setLoading(false);
+          return;
         }
+        setSummary(s);
+        setLoading(false);
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -77,15 +112,106 @@ export default function CheckoutPage() {
     };
   }, [authLoading, user, router]);
 
+  // Sổ địa chỉ: tự chọn địa chỉ mặc định, nếu không có thì chọn địa chỉ đầu tiên.
+  useEffect(() => {
+    if (authLoading) return;
+    if (user == null) return;
+    let cancelled = false;
+    setAddressesLoading(true);
+    void addressesApi
+      .list()
+      .then((list) => {
+        if (cancelled) return;
+        const rows = Array.isArray(list) ? list : [];
+        setAddresses(rows);
+        setSelectedAddressId((prev) => {
+          if (prev != null && rows.some((a) => a.id === prev)) return prev;
+          const def = rows.find((a) => a.isDefault);
+          return def?.id ?? rows[0]?.id ?? null;
+        });
+        setAddressesError(null);
+        setAddressesLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setAddresses([]);
+        setAddressesError(errMsg(err, "Không tải được danh sách địa chỉ"));
+        setAddressesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, user]);
+
+  const selectedAddress = addresses.find((a) => a.id === selectedAddressId) ?? null;
+
+  const saveAddress = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingAddress) return;
+    const form = addressForm;
+    if (
+      form.receiverName.trim() === "" ||
+      form.phoneNumber.trim() === "" ||
+      form.province.trim() === "" ||
+      form.district.trim() === "" ||
+      form.ward.trim() === "" ||
+      form.streetAddress.trim() === ""
+    ) {
+      setAddressFormError("Vui lòng nhập đầy đủ thông tin địa chỉ.");
+      return;
+    }
+    setSavingAddress(true);
+    setAddressFormError(null);
+    try {
+      const created = await addressesApi.create({
+        receiverName: form.receiverName.trim(),
+        phoneNumber: form.phoneNumber.trim(),
+        province: form.province.trim(),
+        district: form.district.trim(),
+        ward: form.ward.trim(),
+        streetAddress: form.streetAddress.trim(),
+        isDefault: addresses.length === 0,
+      });
+      setAddresses((prev) => [created, ...prev]);
+      setSelectedAddressId(created.id);
+      setAddressForm(EMPTY_ADDRESS_FORM);
+      setShowAddressForm(false);
+    } catch (err: unknown) {
+      setAddressFormError(errMsg(err, "Không lưu được địa chỉ"));
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
   const onPay = async () => {
+    if (payingRef.current) return;
+    if (selectedAddressId == null) {
+      setError("Vui lòng chọn địa chỉ nhận hàng trước khi thanh toán.");
+      return;
+    }
+    payingRef.current = true;
     setError(null);
     setPaying(true);
     try {
-      const { paymentUrl } = await paymentsApi.createVnpay();
-      window.location.href = paymentUrl;
+      const res = await paymentsApi.createVnpay({ addressId: selectedAddressId });
+      const paymentUrl = res?.paymentUrl;
+      if (typeof paymentUrl !== "string" || paymentUrl === "") {
+        throw new Error("Máy chủ không trả về đường dẫn thanh toán.");
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(paymentUrl);
+      } catch {
+        throw new Error("Đường dẫn thanh toán không hợp lệ.");
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("Đường dẫn thanh toán không hợp lệ.");
+      }
+      window.location.assign(parsed.toString());
     } catch (err: unknown) {
       setError(errMsg(err, "Không tạo được thanh toán VNPAY"));
       setPaying(false);
+      payingRef.current = false;
     }
   };
 
@@ -103,7 +229,16 @@ export default function CheckoutPage() {
       </div>
     );
   }
-  if (summary == null) return null;
+  if (summary == null) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
+        <ErrorState
+          message={error ?? "Máy chủ trả về dữ liệu thanh toán không hợp lệ."}
+          onRetry={() => window.location.reload()}
+        />
+      </div>
+    );
+  }
   if (summary.items.length === 0) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
@@ -128,6 +263,91 @@ export default function CheckoutPage() {
       <p className="mt-1 text-sm text-zinc-500">
         Nhấn nút thanh toán để chuyển sang VNPAY Sandbox.
       </p>
+
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Địa chỉ nhận hàng</h2>
+            <p className="mt-1 text-xs text-zinc-500">Bắt buộc chọn một địa chỉ trước khi thanh toán.</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => setShowAddressForm((v) => !v)}>
+            {showAddressForm ? "Đóng biểu mẫu" : "+ Thêm địa chỉ"}
+          </Button>
+        </div>
+
+        {addressesLoading ? (
+          <div className="mt-3"><LoadingState label="Đang tải địa chỉ..." /></div>
+        ) : addressesError != null ? (
+          <div className="mt-3"><Alert tone="error">{addressesError}</Alert></div>
+        ) : addresses.length === 0 ? (
+          <div className="mt-3"><Alert tone="warning">Bạn chưa có địa chỉ nhận hàng. Hãy tạo địa chỉ bên dưới.</Alert></div>
+        ) : (
+          <div className="mt-3 space-y-2">
+            {addresses.map((address) => (
+              <label
+                key={address.id}
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm ${
+                  selectedAddressId === address.id
+                    ? "border-zinc-900 bg-zinc-50 dark:border-zinc-100 dark:bg-zinc-900"
+                    : "border-zinc-200 dark:border-zinc-800"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="shippingAddress"
+                  value={address.id}
+                  checked={selectedAddressId === address.id}
+                  onChange={() => setSelectedAddressId(address.id)}
+                  className="mt-1"
+                />
+                <span className="min-w-0">
+                  <span className="font-semibold">{address.receiverName}</span> · {address.phoneNumber}
+                  {address.isDefault && (
+                    <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-700">Mặc định</span>
+                  )}
+                  <span className="mt-1 block text-zinc-500">
+                    {address.streetAddress}, {address.ward}, {address.district}, {address.province}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+
+        {showAddressForm && (
+          <form onSubmit={saveAddress} className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2 dark:border-zinc-800">
+            <Input
+              label="Người nhận"
+              value={addressForm.receiverName}
+              onChange={(e) => setAddressForm((f) => ({ ...f, receiverName: e.target.value }))}
+              maxLength={100}
+              required
+            />
+            <Input
+              label="Số điện thoại"
+              value={addressForm.phoneNumber}
+              onChange={(e) => setAddressForm((f) => ({ ...f, phoneNumber: e.target.value }))}
+              minLength={5}
+              maxLength={20}
+              required
+            />
+            <Input label="Tỉnh / Thành phố" value={addressForm.province} onChange={(e) => setAddressForm((f) => ({ ...f, province: e.target.value }))} required />
+            <Input label="Quận / Huyện" value={addressForm.district} onChange={(e) => setAddressForm((f) => ({ ...f, district: e.target.value }))} required />
+            <Input label="Phường / Xã" value={addressForm.ward} onChange={(e) => setAddressForm((f) => ({ ...f, ward: e.target.value }))} required />
+            <Input label="Địa chỉ cụ thể" value={addressForm.streetAddress} onChange={(e) => setAddressForm((f) => ({ ...f, streetAddress: e.target.value }))} required />
+            {addressFormError != null && <div className="sm:col-span-2"><Alert tone="error">{addressFormError}</Alert></div>}
+            <div className="sm:col-span-2">
+              <Button type="submit" loading={savingAddress}>Lưu và chọn địa chỉ</Button>
+            </div>
+          </form>
+        )}
+
+        {selectedAddress != null && (
+          <p className="mt-3 text-xs text-emerald-700 dark:text-emerald-400">
+            Sẽ giao đến: {selectedAddress.receiverName} — {selectedAddress.streetAddress}, {selectedAddress.ward}, {selectedAddress.district}, {selectedAddress.province}
+          </p>
+        )}
+      </Card>
 
       {summary.shops.map((shop) => {
         const shopItems = summary.items.filter((i) => i.shop.id === shop.shopId);
@@ -218,9 +438,12 @@ export default function CheckoutPage() {
         )}
 
         <div className="mt-4 flex flex-col gap-2">
-          <Button loading={paying} onClick={() => void onPay()} size="lg" className="w-full">
+          <Button loading={paying} onClick={() => void onPay()} size="lg" className="w-full" disabled={selectedAddressId == null}>
             Thanh toán qua VNPAY
           </Button>
+          {selectedAddressId == null && (
+            <p className="text-center text-xs text-amber-600">Chọn địa chỉ nhận hàng (bắt buộc) để thanh toán.</p>
+          )}
           <Link
             href="/cart"
             className="rounded-xl border border-zinc-300 px-4 py-2.5 text-center text-sm text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-900"

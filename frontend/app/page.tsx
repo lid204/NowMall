@@ -7,8 +7,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { catalogApi, livestreamsApi, type Category, type Livestream, type Product } from "../lib/api";
-import { errMsg, fmtPrice } from "../lib/format";
-import { EmptyState, ErrorState, LinkButton, ProductCard, Skeleton } from "../components/ui";
+import { fmtPrice } from "../lib/format";
+import { Alert, EmptyState, ErrorState, LinkButton, ProductCard, Skeleton } from "../components/ui";
 import { Reveal } from "../components/motion";
 import { useMagnetic, useParallax } from "../components/parallax";
 
@@ -476,27 +476,34 @@ export default function Home() {
   const [featured, setFeatured] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [fatalError, setFatalError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const [cats, live, products] = await Promise.all([
-          catalogApi.categories().catch(() => [] as Category[]),
-          livestreamsApi.list({ status: "LIVE" }).catch(() => [] as Livestream[]),
-          catalogApi.products({ sort: "newest", limit: 8 }).catch(() => null),
-        ]);
-        if (cancelled) return;
-        setCategories(cats);
-        setLiveStreams(live);
-        setFeatured(products?.data ?? []);
-        setLoading(false);
-      } catch (err: unknown) {
-        if (!cancelled) {
-          setError(errMsg(err, "Không tải được dữ liệu trang chủ"));
-          setLoading(false);
-        }
+      const [cats, live, products] = await Promise.allSettled([
+        catalogApi.categories(),
+        livestreamsApi.list({ status: "LIVE" }),
+        catalogApi.products({ sort: "newest", limit: 8 }),
+      ]);
+      if (cancelled) return;
+      const failures: string[] = [];
+      if (cats.status === "fulfilled") setCategories(cats.value);
+      else failures.push("danh mục");
+      if (live.status === "fulfilled") setLiveStreams(live.value);
+      else failures.push("livestream");
+      if (products.status === "fulfilled") setFeatured(products.value.data ?? []);
+      else failures.push("sản phẩm");
+      // A failed request is not an empty catalog: only report a page-level
+      // error when every section failed, otherwise show a partial warning.
+      if (failures.length === 3) {
+        setFatalError(true);
+        setError("Không tải được dữ liệu trang chủ. Vui lòng kiểm tra kết nối và thử lại.");
+      } else if (failures.length > 0) {
+        setFatalError(false);
+        setError(`Không tải được ${failures.join(", ")}. Một số nội dung có thể không đầy đủ.`);
       }
+      setLoading(false);
     })();
     return () => {
       cancelled = true;
@@ -523,14 +530,19 @@ export default function Home() {
         </div>
       )}
 
-      {!loading && error != null && (
+      {!loading && fatalError && (
         <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-          <ErrorState message={error} onRetry={() => window.location.reload()} />
+          <ErrorState message={error ?? "Không tải được dữ liệu trang chủ."} onRetry={() => window.location.reload()} />
         </div>
       )}
 
-      {!loading && error == null && (
+      {!loading && !fatalError && (
         <>
+          {error != null && (
+            <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-6">
+              <Alert tone="error">{error}</Alert>
+            </div>
+          )}
           <LiveNow rows={liveStreams} />
           <Discover rows={featured} />
           <Categories rows={categories} />

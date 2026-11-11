@@ -1,4 +1,3 @@
-# Dependencies
 node_modules/
 .claude/
 # Next.js
@@ -28,10 +27,9 @@ yarn-error.log*
 .idea/
 *.swp
 *.swo
-.DS_Store
 
-# Testing
-coverage/
-
-# Git (never overwrite root)
-# (no-op placeholder — .git itself is kept)
+# ── Phase 13 — streaming runtime media ──────────────────────────────────
+# HLS playlists/segments produced at runtime by nginx-rtmp. Never committed.
+docker/streaming/hls/*
+!docker/streaming/hls/.gitkeep
+docker/streaming/*.log

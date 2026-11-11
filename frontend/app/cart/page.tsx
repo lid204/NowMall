@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { cartApi, type CartSummary } from "../../lib/api";
@@ -17,6 +17,8 @@ export default function CartPage() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
+  // Monotonic mutation id — only the latest whole-cart response may commit.
+  const mutationSeq = useRef(0);
 
   useEffect(() => {
     if (authLoading) return;
@@ -48,21 +50,23 @@ export default function CartPage() {
   const refresh = async (fn: () => Promise<CartSummary>, id?: string) => {
     setError(null);
     if (id != null) setBusyId(id);
+    const seq = ++mutationSeq.current;
     try {
       const c = await fn();
-      setCart(c);
+      if (seq === mutationSeq.current) setCart(c);
     } catch (err: unknown) {
       setError(errMsg(err, "Thao tác thất bại"));
     } finally {
-      setBusyId(null);
+      if (id != null && seq === mutationSeq.current) setBusyId(null);
     }
   };
 
   const clearCart = async () => {
     setClearing(true);
+    const seq = ++mutationSeq.current;
     try {
       const c = await cartApi.clear();
-      setCart(c);
+      if (seq === mutationSeq.current) setCart(c);
     } catch (err: unknown) {
       setError(errMsg(err, "Xóa giỏ hàng thất bại"));
     } finally {
@@ -100,6 +104,10 @@ export default function CartPage() {
 
       {cart == null && error != null && (
         <ErrorState message={error} onRetry={() => window.location.reload()} />
+      )}
+
+      {cart == null && error == null && (
+        <ErrorState message="Không tải được giỏ hàng." onRetry={() => window.location.reload()} />
       )}
 
       {cart != null && cart.items.length === 0 && (
@@ -143,7 +151,7 @@ export default function CartPage() {
                           <button
                             type="button"
                             aria-label="Giảm số lượng"
-                            disabled={busyId === item.id || item.quantity <= 1}
+                            disabled={busyId != null || clearing || item.quantity <= 1}
                             onClick={() =>
                               item.quantity > 1 &&
                               void refresh(() => cartApi.update(item.id, item.quantity - 1), item.id)
@@ -158,7 +166,7 @@ export default function CartPage() {
                           <button
                             type="button"
                             aria-label="Tăng số lượng"
-                            disabled={busyId === item.id}
+                            disabled={busyId != null || clearing}
                             onClick={() =>
                               void refresh(() => cartApi.update(item.id, item.quantity + 1), item.id)
                             }
@@ -169,7 +177,7 @@ export default function CartPage() {
                           <span className="text-sm text-zinc-500">= {fmtPrice(item.lineTotal)}</span>
                           <button
                             type="button"
-                            disabled={busyId === item.id}
+                            disabled={busyId != null || clearing}
                             onClick={() => void refresh(() => cartApi.remove(item.id), item.id)}
                             className="ml-auto text-xs text-rose-600 underline hover:text-rose-700 disabled:opacity-40"
                           >
@@ -195,7 +203,7 @@ export default function CartPage() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <Button variant="outline" loading={clearing} onClick={() => void clearCart()}>
+                <Button variant="outline" loading={clearing} disabled={busyId != null} onClick={() => void clearCart()}>
                   Xóa giỏ
                 </Button>
                 <LinkButton href="/checkout" size="md">

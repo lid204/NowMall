@@ -7,7 +7,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { CreateReturnDto } from './dto/return.dto.js';
+import { WalletsService } from '../wallets/wallets.service.js';
+import type { CreateReturnDto, SubmitReturnShipmentDto } from './dto/return.dto.js';
 
 type SerializedReturnItem = {
   id: string;
@@ -34,6 +35,10 @@ type SerializedReturn = {
   shopId: string;
   reason: string;
   status: string;
+  evidenceUrls?: string[] | null;
+  returnCarrierName?: string | null;
+  returnTrackingCode?: string | null;
+  returnAddressSnapshot?: unknown;
   createdAt: Date;
   updatedAt: Date;
   items?: SerializedReturnItem[];
@@ -41,7 +46,7 @@ type SerializedReturn = {
   order?: { id: string; orderCode: string; status: string } | null;
   shop?: { id: string; name: string; slug: string } | null;
   user?: { id: string; fullName: string; email: string } | null;
-  refund?: { id: string; amount: string; status: string } | null;
+  refund?: { id: string; amount: string; holdDebited: string; status: string } | null;
 };
 
 type ReturnRow = {
@@ -51,6 +56,10 @@ type ReturnRow = {
   shopId: string;
   reason: string;
   status: string;
+  evidenceUrls?: Prisma.JsonValue | null;
+  returnCarrierName?: string | null;
+  returnTrackingCode?: string | null;
+  returnAddressSnapshot?: Prisma.JsonValue | null;
   createdAt: Date;
   updatedAt: Date;
   items?: Array<{
@@ -78,16 +87,41 @@ type ReturnRow = {
   order?: { id: string; orderCode: string; status: string; paymentId: string } | null;
   shop?: { id: string; name: string; slug: string } | null;
   user?: { id: string; fullName: string; email: string } | null;
-  refund?: { id: string; amount: Prisma.Decimal | string | number; status: string } | null;
+  refund?: {
+    id: string;
+    amount: Prisma.Decimal | string | number;
+    holdDebited?: Prisma.Decimal | string | number | null;
+    status: string;
+  } | null;
 };
+
+// Return window: a DELIVERED order can be returned for 3 days, then it is
+// auto-completed and the escrowed funds are released to the seller.
+const RETURN_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+// Marker prefix for admin-created dispute returns (idempotency key).
+const FORCE_REFUND_PREFIX = 'FORCE_REFUND: ';
+// Return statuses that block auto-completion of the order.
+export const BLOCKING_RETURN_STATUSES = [
+  'REQUESTED',
+  'APPROVED',
+  'RETURNING',
+  // Legacy flow statuses kept blocking so old rows behave the same.
+  'RECEIVED',
+  'REFUNDING',
+] as const;
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   REQUESTED: ['APPROVED', 'REJECTED', 'CANCELLED'],
-  APPROVED: ['RECEIVED'],
+  // RETURNING is the new flow (buyer ships back); RECEIVED stays valid for
+  // legacy rows created before the shipment step existed.
+  APPROVED: ['RETURNING', 'RECEIVED', 'CANCELLED'],
+  RETURNING: ['RETURNED'],
+  RETURNED: ['REFUNDED'],
   RECEIVED: ['REFUNDING', 'COMPLETED'],
   REFUNDING: ['COMPLETED'],
   REJECTED: [],
   CANCELLED: [],
+  REFUNDED: [],
   COMPLETED: [],
 };
 
@@ -110,6 +144,10 @@ function serializeReturn(r: ReturnRow): SerializedReturn {
     shopId: r.shopId,
     reason: r.reason,
     status: r.status,
+    evidenceUrls: Array.isArray(r.evidenceUrls) ? (r.evidenceUrls as string[]) : null,
+    returnCarrierName: r.returnCarrierName ?? null,
+    returnTrackingCode: r.returnTrackingCode ?? null,
+    returnAddressSnapshot: r.returnAddressSnapshot ?? null,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -140,6 +178,7 @@ function serializeReturn(r: ReturnRow): SerializedReturn {
     base.refund = {
       id: r.refund.id,
       amount: new Prisma.Decimal(r.refund.amount).toFixed(2),
+      holdDebited: new Prisma.Decimal(r.refund.holdDebited ?? 0).toFixed(2),
       status: r.refund.status,
     };
   }
@@ -148,7 +187,10 @@ function serializeReturn(r: ReturnRow): SerializedReturn {
 
 @Injectable()
 export class ReturnsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly wallets: WalletsService,
+  ) {}
 
   async createReturn(userId: string, dto: CreateReturnDto): Promise<SerializedReturn> {
     const orderId = dto.orderId.trim();
@@ -157,45 +199,69 @@ export class ReturnsService {
     if (!Array.isArray(dto.items) || dto.items.length === 0) {
       throw new BadRequestException('At least one return item is required');
     }
-
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      include: { items: true },
-    });
-    if (order == null || order.userId !== userId) throw new NotFoundException('Order not found');
-    if (!['DELIVERED', 'ARRIVED'].includes(order.status)) {
-      throw new BadRequestException('Order is not eligible for return');
-    }
-
-    const ageMs = Date.now() - new Date(order.updatedAt).getTime();
-    if (ageMs > 30 * 24 * 60 * 60 * 1000) {
-      throw new BadRequestException('Return window has expired (30 days)');
-    }
-
-    const active = await this.prisma.return.findFirst({
-      where: { orderId, status: { in: ['REQUESTED', 'APPROVED', 'RECEIVED', 'REFUNDING'] } },
-    });
-    if (active != null) {
-      throw new ConflictException('An active return already exists for this order');
-    }
-
-    const orderItemMap = new Map(order.items.map((i) => [i.id, i]));
-    for (const ri of dto.items) {
-      const oi = orderItemMap.get(ri.orderItemId);
-      if (oi == null) throw new BadRequestException(`Order item ${ri.orderItemId} not found in order`);
-      if (ri.quantity <= 0 || ri.quantity > oi.quantity) {
-        throw new BadRequestException(`Invalid quantity for item ${ri.orderItemId}`);
-      }
-    }
-    const ids = dto.items.map((i) => i.orderItemId);
-    if (new Set(ids).size !== ids.length) {
-      throw new BadRequestException('Duplicate order items in return request');
-    }
+    const evidenceUrls = (dto.evidenceUrls ?? [])
+      .map((u) => u.trim())
+      .filter((u) => u.length > 0)
+      .slice(0, 5);
 
     const returnId = newId();
     const created = await this.prisma.$transaction(async (tx) => {
+      // Row lock on the order serializes this request against auto-complete
+      // and refund execution: while we validate, no other flow can move the
+      // order status or the escrowed funds.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: true },
+      });
+      if (order == null || order.userId !== userId) throw new NotFoundException('Order not found');
+      // Returns are only possible while the order is DELIVERED — a COMPLETED
+      // order has already released the escrowed funds to the seller.
+      if (order.status !== 'DELIVERED') {
+        throw new BadRequestException(
+          'Chỉ đơn hàng ở trạng thái DELIVERED mới có thể yêu cầu trả hàng',
+        );
+      }
+
+      // The 3-day window runs from the immutable delivery timestamp (legacy
+      // rows delivered before the field existed fall back to updatedAt).
+      const deliveredAt = order.deliveredAt ?? order.updatedAt;
+      const ageMs = Date.now() - new Date(deliveredAt).getTime();
+      if (ageMs > RETURN_WINDOW_MS) {
+        throw new BadRequestException('Return window has expired (3 days after delivery)');
+      }
+
+      const active = await tx.return.findFirst({
+        where: { orderId, status: { in: [...BLOCKING_RETURN_STATUSES] } },
+      });
+      if (active != null) {
+        throw new ConflictException('An active return already exists for this order');
+      }
+
+      const orderItemMap = new Map(order.items.map((i) => [i.id, i]));
+      for (const ri of dto.items) {
+        const oi = orderItemMap.get(ri.orderItemId);
+        if (oi == null) throw new BadRequestException(`Order item ${ri.orderItemId} not found in order`);
+        if (ri.quantity <= 0 || ri.quantity > oi.quantity) {
+          throw new BadRequestException(`Invalid quantity for item ${ri.orderItemId}`);
+        }
+      }
+      const ids = dto.items.map((i) => i.orderItemId);
+      if (new Set(ids).size !== ids.length) {
+        throw new BadRequestException('Duplicate order items in return request');
+      }
+
       await tx.return.create({
-        data: { id: returnId, userId, orderId, shopId: order.shopId, reason, status: 'REQUESTED' },
+        data: {
+          id: returnId,
+          userId,
+          orderId,
+          shopId: order.shopId,
+          reason,
+          status: 'REQUESTED',
+          ...(evidenceUrls.length > 0 ? { evidenceUrls } : {}),
+        },
       });
       for (const ri of dto.items) {
         await tx.returnItem.create({
@@ -299,7 +365,28 @@ export class ReturnsService {
     const ret = await this.loadReturn(returnId);
     if (ret.shopId !== shopId) throw new ForbiddenException('Return does not belong to your shop');
     requireValidTransition(ret.status, 'APPROVED');
-    await this.transition(returnId, ret.status, 'APPROVED', actorId);
+
+    // Capture the current shop return destination once. Later shop-settings
+    // edits must not change the address already shown to this buyer.
+    const shop = await this.prisma.shop.findUnique({
+      where: { id: shopId },
+      select: { returnAddress: true, returnPhone: true },
+    });
+    await this.prisma.$transaction([
+      this.prisma.return.update({
+        where: { id: returnId },
+        data: {
+          status: 'APPROVED',
+          returnAddressSnapshot: {
+            address: shop?.returnAddress ?? null,
+            phone: shop?.returnPhone ?? null,
+          },
+        },
+      }),
+      this.prisma.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: ret.status as 'REQUESTED', toStatus: 'APPROVED', changedByUserId: actorId },
+      }),
+    ]);
     return serializeReturn(await this.loadReturn(returnId));
   }
 
@@ -311,6 +398,49 @@ export class ReturnsService {
     return serializeReturn(await this.loadReturn(returnId));
   }
 
+  async submitShipment(userId: string, returnId: string, dto: SubmitReturnShipmentDto): Promise<SerializedReturn> {
+    const ret = await this.loadReturn(returnId);
+    if (ret.userId !== userId) throw new NotFoundException('Return not found');
+    requireValidTransition(ret.status, 'RETURNING');
+    const carrierName = dto.carrierName.trim();
+    const trackingCode = dto.trackingCode.trim();
+    if (!carrierName || !trackingCode) throw new BadRequestException('carrierName and trackingCode are required');
+    await this.prisma.$transaction([
+      this.prisma.return.update({
+        where: { id: returnId },
+        data: { status: 'RETURNING', returnCarrierName: carrierName, returnTrackingCode: trackingCode },
+      }),
+      this.prisma.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: 'APPROVED', toStatus: 'RETURNING', changedByUserId: userId },
+      }),
+    ]);
+    return serializeReturn(await this.loadReturn(returnId));
+  }
+
+  async confirmReceived(shopId: string, returnId: string, actorId: string): Promise<SerializedReturn> {
+    const ret = await this.loadReturn(returnId);
+    if (ret.shopId !== shopId) throw new ForbiddenException('Return does not belong to your shop');
+    requireValidTransition(ret.status, 'RETURNED');
+
+    await this.prisma.$transaction(async (tx) => {
+      // Same order lock used by completion/createReturn.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${ret.orderId} FOR UPDATE`;
+      const current = await tx.return.findUnique({ where: { id: returnId }, select: { status: true } });
+      if (current?.status !== 'RETURNING') throw new ConflictException('Return status changed concurrently — retry');
+      await tx.return.update({ where: { id: returnId }, data: { status: 'RETURNED' } });
+      await tx.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: 'RETURNING', toStatus: 'RETURNED', changedByUserId: actorId },
+      });
+      await this.executeReturnRefund(returnId, tx);
+      await tx.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: 'RETURNED', toStatus: 'REFUNDED', changedByUserId: actorId },
+      });
+      await tx.return.update({ where: { id: returnId }, data: { status: 'REFUNDED' } });
+    });
+    return serializeReturn(await this.loadReturn(returnId));
+  }
+
+  /** Seller's legacy endpoint remains available for old UI/clients. */
   async markReceived(shopId: string, returnId: string, actorId: string): Promise<SerializedReturn> {
     const ret = await this.loadReturn(returnId);
     if (ret.shopId !== shopId) throw new ForbiddenException('Return does not belong to your shop');
@@ -359,86 +489,227 @@ export class ReturnsService {
     const ret = await this.loadReturn(returnId);
     requireValidTransition(ret.status, 'COMPLETED');
 
-    const existingRefund = await this.prisma.refund.findUnique({ where: { returnId } });
-    if (existingRefund != null) {
-      if (ret.status !== 'COMPLETED') {
-        await this.transition(returnId, ret.status, 'COMPLETED', actorId);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${ret.orderId} FOR UPDATE`;
+      await this.executeReturnRefund(returnId, tx);
+      const current = await tx.return.findUnique({ where: { id: returnId }, select: { status: true } });
+      if (current?.status !== 'COMPLETED') {
+        await tx.return.update({ where: { id: returnId }, data: { status: 'COMPLETED' } });
+        await tx.returnStatusHistory.create({
+          data: { id: newId(), returnId, fromStatus: current?.status as 'RECEIVED', toStatus: 'COMPLETED', changedByUserId: actorId },
+        });
       }
-      return serializeReturn(await this.loadReturn(returnId));
-    }
+    });
+    return serializeReturn(await this.loadReturn(returnId));
+  }
 
-    const full = await this.prisma.return.findUnique({
+  /**
+   * Create the accounting refund and restore inventory exactly once.
+   * Must run inside a transaction that already holds the parent Order row.
+   * The provider integration is deliberately not faked: this records the
+   * internal refund and seller hold debit; an external VNPAY refund remains a
+   * separate provider operation.
+   */
+  private async executeReturnRefund(
+    returnId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const full = await tx.return.findUnique({
       where: { id: returnId },
       include: { items: { include: { orderItem: true } }, order: true },
     });
     if (full == null) throw new NotFoundException('Return not found');
+    if (full.items.length === 0) throw new BadRequestException('Return has no items');
 
-    const order = full.order;
+    const existing = await tx.refund.findUnique({ where: { returnId } });
+    if (existing != null) return;
+
     let refundAmount = new Prisma.Decimal(0);
     for (const ri of full.items) {
-      const unitPrice = new Prisma.Decimal(ri.orderItem.unitPrice);
-      refundAmount = refundAmount.add(unitPrice.mul(ri.quantity));
+      refundAmount = refundAmount.add(new Prisma.Decimal(ri.orderItem.unitPrice).mul(ri.quantity));
     }
+    if (!refundAmount.gt(0)) throw new BadRequestException('Refund amount must be positive');
 
-    await this.prisma.$transaction(async (tx) => {
-      const refundId = newId();
-      await tx.refund.create({
-        data: {
-          id: refundId,
-          returnId,
-          orderId: order.id,
-          paymentId: order.paymentId,
-          amount: refundAmount,
-          status: 'COMPLETED',
-          processedAt: new Date(),
-        },
-      });
+    // Seller's net share of a returned line. This avoids debiting the seller
+    // for platform-funded amounts while keeping Decimal arithmetic exact to
+    // cents. If a legacy order has no productAmount, cap at refundAmount.
+    const settlement = await tx.sellerSettlement.findUnique({
+      where: { orderId: full.orderId },
+      select: { sellerAmount: true, grossAmount: true },
+    });
+    const gross = settlement?.grossAmount ?? refundAmount;
+    const sellerNet = settlement?.sellerAmount ?? refundAmount;
+    const sellerDebitTarget = gross.gt(0)
+      ? refundAmount.mul(sellerNet).div(gross).toDecimalPlaces(2)
+      : refundAmount;
+    const holdDebited = await this.wallets.debitOrderHold(full.shopId, sellerDebitTarget, tx);
 
-      try {
-        await tx.financialTransaction.create({
-          data: {
-            id: newId(),
-            paymentId: order.paymentId,
-            orderId: order.id,
-            type: 'REFUND',
-            amount: refundAmount,
-            status: 'COMPLETED',
-            reference: refundId,
-          },
-        });
-      } catch (e) {
-        if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) {
-          throw e;
-        }
-      }
-
-      for (const ri of full.items) {
-        const productId = ri.orderItem.productId;
-        const inv = await tx.inventory.findUnique({ where: { productId } });
-        if (inv != null) {
-          await tx.inventory.update({
-            where: { productId },
-            data: { quantity: { increment: ri.quantity } },
-          });
-        }
-      }
-
-      await tx.return.update({ where: { id: returnId }, data: { status: 'COMPLETED' } });
-      await tx.returnStatusHistory.create({
-        data: {
-          id: newId(),
-          returnId,
-          fromStatus: ret.status as 'REQUESTED',
-          toStatus: 'COMPLETED',
-          changedByUserId: actorId,
-        },
-      });
+    const refundId = newId();
+    await tx.refund.create({
+      data: {
+        id: refundId,
+        returnId,
+        orderId: full.orderId,
+        paymentId: full.order.paymentId,
+        amount: refundAmount,
+        holdDebited,
+        status: 'COMPLETED',
+        processedAt: new Date(),
+      },
     });
 
-    return serializeReturn(await this.loadReturn(returnId));
+    // FinancialTransaction has a legacy unique key per payment/order/type.
+    // Keep the first REFUND ledger row idempotent; Refund rows retain the
+    // complete per-return audit trail and holdDebited is cumulative.
+    try {
+      await tx.financialTransaction.create({
+        data: {
+          id: newId(),
+          paymentId: full.order.paymentId,
+          orderId: full.orderId,
+          type: 'REFUND',
+          amount: refundAmount,
+          status: 'COMPLETED',
+          reference: refundId,
+        },
+      });
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e;
+    }
+
+    for (const ri of full.items) {
+      await tx.inventory.updateMany({
+        where: { productId: ri.orderItem.productId },
+        data: { quantity: { increment: ri.quantity } },
+      });
+    }
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────
+  /**
+   * Admin force refund for disputes. Creates a synthetic dispute return
+   * (Refund rows require a parent Return), refunds every item in full,
+   * debits the seller's escrow hold, restores inventory and cancels the
+   * order — all in one transaction.
+   *
+   * Idempotent: a second call for the same order returns the dispute return
+   * created by the first one. Orders that already released their escrow
+   * (COMPLETED) or were cancelled are rejected.
+   */
+  async adminForceRefund(orderId: string, reason: string, actorId: string): Promise<SerializedReturn> {
+    const trimmed = reason.trim();
+    if (!trimmed) throw new BadRequestException('reason is required');
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true },
+    });
+    if (order == null) throw new NotFoundException('Order not found');
+
+    // Check the audit marker before terminal status guards. A successful force
+    // refund deliberately leaves the order CANCELLED, so repeat calls must
+    // return that same synthetic return rather than fail as "already cancelled".
+    const existing = await this.prisma.return.findFirst({
+      where: { orderId, reason: { startsWith: FORCE_REFUND_PREFIX } },
+    });
+    if (existing != null) return serializeReturn(await this.loadReturn(existing.id));
+
+    if (order.status === 'CANCELLED') {
+      throw new ConflictException('Order is already cancelled');
+    }
+    if (order.status === 'COMPLETED') {
+      throw new ConflictException('Order is already completed — escrow has been released');
+    }
+
+    const active = await this.prisma.return.findFirst({
+      where: { orderId, status: { in: [...BLOCKING_RETURN_STATUSES] } },
+    });
+    if (active != null) {
+      throw new ConflictException(
+        'Order has an active return request — resolve it through the return flow instead',
+      );
+    }
+
+    const returnId = newId();
+    const resultingReturnId = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+
+      // Re-check after acquiring the order lock. Two concurrent force-refund
+      // requests can both pass the optimistic checks above; after the first
+      // commits, the second must converge on its synthetic return rather than
+      // fail on the CANCELLED status or create another refund.
+      const existingAfterLock = await tx.return.findFirst({
+        where: { orderId, reason: { startsWith: FORCE_REFUND_PREFIX } },
+        select: { id: true },
+      });
+      if (existingAfterLock != null) return existingAfterLock.id;
+
+      const current = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+      if (current == null) throw new NotFoundException('Order not found');
+      if (current.status === 'CANCELLED' || current.status === 'COMPLETED') {
+        throw new ConflictException('Order status changed concurrently — retry');
+      }
+
+      // An ordinary return may also have been created while this request was
+      // waiting for the lock. It must win instead of being bypassed.
+      const activeAfterLock = await tx.return.findFirst({
+        where: { orderId, status: { in: [...BLOCKING_RETURN_STATUSES] } },
+        select: { id: true },
+      });
+      if (activeAfterLock != null) {
+        throw new ConflictException(
+          'Order has an active return request — resolve it through the return flow instead',
+        );
+      }
+
+      // Dispute return covering every item at full quantity.
+      await tx.return.create({
+        data: {
+          id: returnId,
+          userId: order.userId,
+          orderId,
+          shopId: order.shopId,
+          reason: `${FORCE_REFUND_PREFIX}${trimmed}`,
+          status: 'REQUESTED',
+        },
+      });
+      for (const item of order.items) {
+        await tx.returnItem.create({
+          data: { id: newId(), returnId, orderItemId: item.id, quantity: item.quantity },
+        });
+      }
+      await tx.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: null, toStatus: 'REQUESTED', changedByUserId: actorId },
+      });
+
+      // Refund + hold debit + restock (shared executor).
+      await this.executeReturnRefund(returnId, tx);
+      await tx.returnStatusHistory.create({
+        data: { id: newId(), returnId, fromStatus: 'REQUESTED', toStatus: 'REFUNDED', changedByUserId: actorId },
+      });
+      await tx.return.update({ where: { id: returnId }, data: { status: 'REFUNDED' } });
+
+      // A fully refunded order must not auto-complete later (that would
+      // release the remaining escrow a second time for a refunded order).
+      await tx.order.updateMany({
+        where: { id: orderId, status: current.status },
+        data: { status: 'CANCELLED' },
+      });
+      await tx.orderStatusHistory.create({
+        data: {
+          id: newId(),
+          orderId,
+          fromStatus: current.status,
+          toStatus: 'CANCELLED',
+          changedByUserId: actorId,
+        },
+      });
+      return returnId;
+    });
+
+    return serializeReturn(await this.loadReturn(resultingReturnId));
+  }
+
   private async loadReturn(returnId: string): Promise<ReturnRow> {
     const ret = await this.prisma.return.findUnique({
       where: { id: returnId },

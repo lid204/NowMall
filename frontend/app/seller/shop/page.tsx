@@ -23,7 +23,7 @@ const SHOP_TONE: Record<string, "warning" | "success" | "error"> = {
   SUSPENDED: "error",
 };
 
-type FormState = { name: string; description: string; logo: string };
+type FormState = { name: string; description: string; logo: string; returnAddress: string; returnPhone: string };
 
 export default function SellerShopPage() {
   const { push } = useToast();
@@ -32,7 +32,7 @@ export default function SellerShopPage() {
   const [noShop, setNoShop] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState<FormState>({ name: "", description: "", logo: "" });
+  const [form, setForm] = useState<FormState>({ name: "", description: "", logo: "", returnAddress: "", returnPhone: "" });
 
   useEffect(() => {
     let cancelled = false;
@@ -41,7 +41,13 @@ export default function SellerShopPage() {
       .then((s) => {
         if (cancelled) return;
         setShop(s);
-        setForm({ name: s.name, description: s.description ?? "", logo: s.logo ?? "" });
+        setForm({
+          name: s.name,
+          description: s.description ?? "",
+          logo: s.logo ?? "",
+          returnAddress: s.returnAddress ?? "",
+          returnPhone: s.returnPhone ?? "",
+        });
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -72,6 +78,8 @@ export default function SellerShopPage() {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
         logo: form.logo.trim() || undefined,
+        returnAddress: form.returnAddress.trim() || undefined,
+        returnPhone: form.returnPhone.trim() || undefined,
       };
       if (create) {
         await sellerApi.createShop(payload);
@@ -82,7 +90,13 @@ export default function SellerShopPage() {
       }
       const s = await sellerApi.getMyShop();
       setShop(s);
-      setForm({ name: s.name, description: s.description ?? "", logo: s.logo ?? "" });
+      setForm({
+        name: s.name,
+        description: s.description ?? "",
+        logo: s.logo ?? "",
+        returnAddress: s.returnAddress ?? "",
+        returnPhone: s.returnPhone ?? "",
+      });
       setNoShop(false);
     } catch (err: unknown) {
       const msg = errMsg(err, create ? "Tạo shop thất bại." : "Cập nhật shop thất bại.");
@@ -188,6 +202,28 @@ export default function SellerShopPage() {
           <Input label="Tên Shop *" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} required />
           <Textarea label="Mô tả" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} rows={3} placeholder="Mô tả ngắn về shop..." />
           <Input label="Logo URL" value={form.logo} onChange={(e) => setForm((f) => ({ ...f, logo: e.target.value }))} placeholder="https://..." />
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900">
+            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Địa chỉ nhận hàng trả</p>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Hiển thị cho khách khi shop duyệt yêu cầu trả hàng. Để trống nếu không nhận hàng trả tại địa chỉ cố định.
+            </p>
+            <div className="mt-3 space-y-3">
+              <Input
+                label="Địa chỉ trả hàng"
+                value={form.returnAddress}
+                maxLength={500}
+                onChange={(e) => setForm((f) => ({ ...f, returnAddress: e.target.value }))}
+                placeholder="Số nhà, đường, phường/xã, tỉnh/thành..."
+              />
+              <Input
+                label="Số điện thoại nhận hàng trả"
+                value={form.returnPhone}
+                maxLength={50}
+                onChange={(e) => setForm((f) => ({ ...f, returnPhone: e.target.value }))}
+                placeholder="Ví dụ: 09xx xxx xxx"
+              />
+            </div>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" loading={saving}>
               Cập nhật

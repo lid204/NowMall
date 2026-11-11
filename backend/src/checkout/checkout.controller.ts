@@ -11,6 +11,11 @@ export class CheckoutController {
 
   @Post('prepare')
   prepare(@CurrentUser() user: AuthUserPayload, @Body() dto: PrepareCheckoutDto) {
-    return this.checkoutService.prepare(user.userId, dto.itemIds, dto.promotionCode);
+    return this.checkoutService.prepare(
+      user.userId,
+      dto.itemIds,
+      dto.promotionCode,
+      dto.addressId,
+    );
   }
 }

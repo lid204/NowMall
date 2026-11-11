@@ -34,6 +34,7 @@ export default function AdminShopsPage() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [actingId, setActingId] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,7 +55,7 @@ export default function AdminShopsPage() {
     return () => {
       cancelled = true;
     };
-  }, [filter]);
+  }, [filter, retryNonce]);
 
   const changeStatus = async (id: string, status: string) => {
     setActingId(id);
@@ -175,7 +176,7 @@ export default function AdminShopsPage() {
       )}
 
       {error != null && shops.length > 0 && (
-        <ErrorState message={error} onRetry={() => setFilter((v) => v)} />
+        <ErrorState message={error} onRetry={() => setRetryNonce((n) => n + 1)} />
       )}
     </div>
   );

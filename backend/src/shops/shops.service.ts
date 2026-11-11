@@ -86,6 +86,12 @@ export class ShopsService {
           ? { description: dto.description?.trim() || null }
           : {}),
         ...(dto.logo !== undefined ? { logo: dto.logo?.trim() || null } : {}),
+        ...(dto.returnAddress !== undefined
+          ? { returnAddress: dto.returnAddress?.trim() || null }
+          : {}),
+        ...(dto.returnPhone !== undefined
+          ? { returnPhone: dto.returnPhone?.trim() || null }
+          : {}),
       },
     });
   }

@@ -31,9 +31,9 @@ export function useSellerStudio(livestreamId: string | null) {
     [live, livestreamId],
   );
 
-  const unpinProduct = useCallback(() => {
+  const unpinProduct = useCallback((productId?: string) => {
     if (livestreamId == null) return;
-    live.unpinProduct(livestreamId);
+    live.unpinProduct(livestreamId, productId);
   }, [live, livestreamId]);
 
   return {

@@ -1,0 +1,91 @@
+# Phase 13 — NowMall streaming infrastructure.
+#
+#   Camera / OBS ──RTMP──▶ nowmall-streaming (1935) ──HLS──▶ http://localhost:8080/<livestreamId>/index.m3u8
+#
+# Self-hosted nginx + nginx-rtmp (open source, built from source in
+# docker/streaming/Dockerfile). No third-party streaming platform, no WebRTC,
+# no LiveKit — the pipeline is entirely ours.
+#
+# Internal vs public addresses (Phase 13 requirement — never hardcode an IP):
+#   * RTMP_PUBLISH_AUTH_URL is the INTERNAL URL the streaming container uses to
+#     reach the NowMall backend on the Docker host. Docker Desktop exposes the
+#     host as `host.docker.internal`; the compose default targets port 3001.
+#   * RTMP_PUBLIC_HOST / HLS_PUBLIC_BASE_URL are the PUBLIC addresses a browser
+#     or OBS on the host uses. They are supplied by the operator; no dynamic IP
+#     is baked into the image or the frontend bundle.
+#
+# Ports:
+#   1935  RTMP ingest (OBS / camera publish)
+#   8080  HLS playback (browser)
+# The backend (3001), frontend (3000) and MySQL (3306) run on the host.
+# Redis is managed here so realtime state recovers automatically after Docker restarts.
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: nowmall-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PUBLIC_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  streaming:
+    build:
+      context: ./docker/streaming
+    image: nowmall-streaming:latest
+    container_name: nowmall-streaming
+    restart: unless-stopped
+
+    ports:
+      # RTMP ingest — RTMP_PUBLIC_HOST is what OBS should point at.
+      - "${RTMP_PUBLIC_PORT:-1935}:1935"
+      # HLS playback — HLS_PUBLIC_BASE_URL is what the browser should load.
+      - "${HLS_PUBLIC_PORT:-8080}:8080"
+
+    environment:
+      # INTERNAL URL: how the streaming container reaches the backend on the
+      # host. host.docker.internal resolves to the host from inside a Docker
+      # Desktop container; NestJS listens on 0.0.0.0:3001 so the callback
+      # reaches it. Override via root .env only if the backend moves.
+      RTMP_PUBLISH_AUTH_URL: "${RTMP_PUBLISH_AUTH_URL:-http://host.docker.internal:3001/streaming/publish}"
+
+    volumes:
+      # HLS media lives on the host so segments survive a container restart and
+      # can be inspected with curl/ffprobe. nginx-rtmp rotates this directory
+      # itself (hls_cleanup); nothing else writes here.
+      - ./docker/streaming/hls:/var/lib/nginx/hls
+
+    healthcheck:
+      # Proves the HTTP side answers, i.e. the HLS endpoint is really up.
+      # This is a liveness check only — it does NOT claim a stream is playing.
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  redis-data:
+    name: nowmall-redis-data

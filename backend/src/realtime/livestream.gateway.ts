@@ -13,7 +13,7 @@ import type { AuthUserPayload } from '../auth/decorators/current-user.decorator.
 import { TokenService } from '../auth/token.service.js';
 import { liveRoomName } from './realtime.constants.js';
 import { RealtimeService } from './realtime.service.js';
-import { LikeDto, LivestreamRoomDto, PinProductDto, SendCommentDto, SendReplyDto } from './realtime.dto.js';
+import { LikeDto, LivestreamRoomDto, PinProductDto, SendCommentDto, SendReplyDto, UnpinProductDto } from './realtime.dto.js';
 import { RedisService } from './redis.service.js';
 import { WsExceptionFilter } from './ws-exception.filter.js';
 import { WsJwtGuard } from './ws-jwt.guard.js';
@@ -88,7 +88,7 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     }
     const uid = user?.userId ?? (await this.redis.readConnection(client.id))?.userId ?? null;
     if (uid != null) {
-      const count = await this.realtime.leaveRoom(livestreamId, uid);
+      const count = await this.realtime.leaveRoom(livestreamId, uid, client.id);
       if (count != null) {
         this.server.to(liveRoomName(livestreamId)).emit('live:viewer-count', {
           livestreamId,
@@ -105,13 +105,18 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
   async onJoin(
     @ConnectedSocket() client: AuthedSocket,
     @MessageBody() dto: LivestreamRoomDto,
-  ): Promise<{ viewerCount: number | null; likeCount?: number | null }> {
+  ): Promise<{
+    viewerCount: number | null;
+    likeCount: number | null;
+    pinnedProductId: string | null;
+    pinnedProductIds: string[] | null;
+  }> {
     const user = client.data.user;
     // One room per socket: leave old before entering new (avoids double-count).
     if (client.data.livestreamId != null && client.data.livestreamId !== dto.livestreamId) {
       const prev = client.data.livestreamId;
       await client.leave(liveRoomName(prev));
-      const prevCount = await this.realtime.leaveRoom(prev, user.userId);
+      const prevCount = await this.realtime.leaveRoom(prev, user.userId, client.id);
       if (prevCount != null) {
         this.server.to(liveRoomName(prev)).emit('live:viewer-count', {
           livestreamId: prev,
@@ -119,7 +124,8 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
         });
       }
     }
-    const { viewerCount, likeCount } = await this.realtime.joinRoom(dto.livestreamId, user.userId);
+    const { viewerCount, likeCount, pinnedProductId, pinnedProductIds } =
+      await this.realtime.joinRoom(dto.livestreamId, user.userId, client.id);
     await client.join(liveRoomName(dto.livestreamId));
     client.data.livestreamId = dto.livestreamId;
     await this.redis.trackConnection(client.id, user.userId, dto.livestreamId);
@@ -127,7 +133,7 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
       livestreamId: dto.livestreamId,
       viewerCount,
     });
-    return { viewerCount, likeCount };
+    return { viewerCount, likeCount, pinnedProductId, pinnedProductIds };
   }
 
   @SubscribeMessage('live:leave')
@@ -140,7 +146,7 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     if (client.data.livestreamId === dto.livestreamId) {
       client.data.livestreamId = undefined;
     }
-    const count = await this.realtime.leaveRoom(dto.livestreamId, user.userId);
+    const count = await this.realtime.leaveRoom(dto.livestreamId, user.userId, client.id);
     if (count != null) {
       this.server.to(liveRoomName(dto.livestreamId)).emit('live:viewer-count', {
         livestreamId: dto.livestreamId,
@@ -224,27 +230,37 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     @ConnectedSocket() client: AuthedSocket,
     @MessageBody() dto: PinProductDto,
   ): Promise<void> {
-    const { productId, product } = await this.realtime.pinProduct(
+    const { productId, product, pinnedProductIds } = await this.realtime.pinProduct(
       dto.livestreamId,
       dto.productId,
       client.data.user,
     );
+    // Legacy clients read `productId`/`product`; multi-pin clients read
+    // `pinnedProductIds`. Both fields always travel together.
     this.server.to(liveRoomName(dto.livestreamId)).emit('live:product-pinned', {
       livestreamId: dto.livestreamId,
       productId,
       product,
       pinnedById: client.data.user.userId,
+      pinnedProductIds,
     });
   }
 
   @SubscribeMessage('live:unpin-product')
   async onUnpin(
     @ConnectedSocket() client: AuthedSocket,
-    @MessageBody() dto: LikeDto,
+    @MessageBody() dto: UnpinProductDto,
   ): Promise<void> {
-    await this.realtime.unpinProduct(dto.livestreamId, client.data.user);
+    const { pinnedProductIds } = await this.realtime.unpinProduct(
+      dto.livestreamId,
+      client.data.user,
+      dto.productId,
+    );
+    // `productId` present → per-product unpin; absent → legacy clear-all.
     this.server.to(liveRoomName(dto.livestreamId)).emit('live:product-unpinned', {
       livestreamId: dto.livestreamId,
+      ...(dto.productId != null ? { productId: dto.productId } : {}),
+      pinnedProductIds,
     });
   }
 }

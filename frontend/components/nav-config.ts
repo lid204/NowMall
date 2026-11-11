@@ -29,7 +29,7 @@ export const SELLER_NAV: NavGroup[] = [
     ],
   },
   { title: "Livestream", items: [{ href: "/seller/livestreams", label: "Livestream" }] },
-  { title: "Phân tích", items: [{ href: "/seller/analytics", label: "Phân tích" }] },
+  { title: "Phân tích", items: [{ href: "/seller/analytics", label: "Phân tích" }, { href: "/seller/wallet", label: "Ví bán hàng" }] },
   { title: "Cài đặt", items: [{ href: "/seller/shop", label: "Thông tin shop" }] },
 ];
 
@@ -51,6 +51,7 @@ export const ADMIN_NAV: NavGroup[] = [
       { href: "/admin/finance", label: "Tổng quan" },
       { href: "/admin/finance?tab=transactions", label: "Giao dịch" },
       { href: "/admin/finance?tab=settlements", label: "Đối soát Seller" },
+      { href: "/admin/withdrawals", label: "Rút tiền" },
     ],
   },
   {

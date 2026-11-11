@@ -2,7 +2,7 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { use, useEffect, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { catalogApi, livestreamsApi, type Product, type Livestream } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
@@ -22,6 +22,78 @@ import {
 import { LivestreamPlayer } from "../../../components/livestream-player";
 import { PinnedProductBuy } from "../../../components/pinned-product-buy";
 
+function friendlyLoadError(err: unknown): string {
+  const status = (err as { statusCode?: number } | null)?.statusCode;
+  if (status === 404) return "Không tìm thấy phòng livestream này (ID không hợp lệ hoặc phiên đã bị xoá).";
+  const msg = errMsg(err, "Không tải được livestream");
+  if (msg === "Failed to fetch" || msg === "Load failed") return "Không kết nối được máy chủ. Vui lòng kiểm tra mạng và thử lại.";
+  return msg;
+}
+
+function PinnedProductCard({
+  livestreamId,
+  productId,
+  snapshot,
+  initialProduct,
+  tone,
+}: {
+  livestreamId: string;
+  productId: string;
+  snapshot?: Product;
+  initialProduct?: Product;
+  tone: "default" | "ended";
+}) {
+  const [product, setProduct] = useState<Product | null>(snapshot ?? initialProduct ?? null);
+  const [loadState, setLoadState] = useState<"idle" | "loading" | "ready" | "error">(
+    snapshot != null || initialProduct != null ? "ready" : "idle",
+  );
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    if (snapshot != null) {
+      setProduct(snapshot);
+      setLoadState("ready");
+      return undefined;
+    }
+    if (initialProduct != null) {
+      setProduct(initialProduct);
+      setLoadState("ready");
+      return undefined;
+    }
+    let cancelled = false;
+    setLoadState("loading");
+    void catalogApi
+      .productById(productId)
+      .then((loaded) => {
+        if (!cancelled) {
+          setProduct(loaded);
+          setLoadState("ready");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProduct(null);
+          setLoadState("error");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProduct, productId, retry, snapshot]);
+
+  if (loadState === "error") {
+    return (
+      <Card className="border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/30">
+        <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">📌 Sản phẩm đang ghim</p>
+        <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">Không tải được sản phẩm #{productId.slice(-8)}.</p>
+        <Button size="sm" variant="outline" className="mt-3" onClick={() => setRetry((value) => value + 1)}>Thử lại</Button>
+      </Card>
+    );
+  }
+
+  return <PinnedProductBuy livestreamId={livestreamId} pinnedProduct={product} tone={tone} />;
+}
+
 export default function LivestreamRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user } = useAuth();
@@ -30,8 +102,33 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
-  const [pinnedProduct, setPinnedProduct] = useState<Product | null>(null);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const prevLivePinnedRef = useRef<string | null | undefined>(undefined);
   const live = useLivestream(user != null ? id : null);
+
+  // Fallback pinned product from the initial GET /livestreams/:id payload,
+  // so a viewer who enters after a pin still sees it before the socket
+  // delivers the join ack (Phase D2).
+  useEffect(() => {
+    const pid = stream?.products?.find((p) => p.isPinned === true)?.product?.id ?? null;
+    setPinnedId(pid);
+  }, [stream]);
+
+  // Socket pin/unpin events always win over the fallback snapshot.
+  useEffect(() => {
+    const prev = prevLivePinnedRef.current;
+    prevLivePinnedRef.current = live.pinnedProductId;
+    if (prev === live.pinnedProductId) return;
+    if (live.pinnedProductId != null) {
+      setPinnedId(live.pinnedProductId);
+    } else if (prev != null) {
+      setPinnedId(null);
+    }
+  }, [live.pinnedProductId]);
+
+  // Multi-pin: one card per pinned id. Socket snapshots win; missing ids fall
+  // back to the initial livestream snapshot, then to a per-card fetch.
+  const pinnedIds = live.pinnedProductIds.length > 0 ? live.pinnedProductIds : pinnedId != null ? [pinnedId] : [];
 
   useEffect(() => {
     setLoading(true);
@@ -42,7 +139,7 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
         setLoading(false);
       })
       .catch((err: unknown) => {
-        setError(errMsg(err, "Không tải được livestream"));
+        setError(friendlyLoadError(err));
         setLoading(false);
       });
   }, [id]);
@@ -56,27 +153,6 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
     // Join once per room; the hook keeps the socket across drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [id, user]);
-
-  // Resolve pinned product id → real product name (display only).
-  useEffect(() => {
-    const pid = live.pinnedProductId;
-    if (pid == null) {
-      setPinnedProduct(null);
-      return undefined;
-    }
-    let cancelled = false;
-    void catalogApi
-      .productById(pid)
-      .then((p) => {
-        if (!cancelled) setPinnedProduct(p);
-      })
-      .catch(() => {
-        if (!cancelled) setPinnedProduct(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [live.pinnedProductId]);
 
   if (loading) {
     return (
@@ -136,15 +212,22 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
         )}
       </Card>
 
-      {live.pinnedProductId != null && (
-        <PinnedProductBuy
-          livestreamId={id}
-          pinnedProduct={pinnedProduct}
-          tone={stream.status === "ENDED" ? "ended" : "default"}
-        />
+      {pinnedIds.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {pinnedIds.map((pid) => (
+            <PinnedProductCard
+              key={pid}
+              livestreamId={id}
+              productId={pid}
+              snapshot={live.pinnedProducts[pid]}
+              initialProduct={stream.products?.find((entry) => entry.product.id === pid)?.product}
+              tone={stream.status === "ENDED" ? "ended" : "default"}
+            />
+          ))}
+        </div>
       )}
 
-      {live.pinnedProductId == null && stream.status !== "ENDED" && (
+      {pinnedIds.length === 0 && stream.status !== "ENDED" && (
         <Card className="border-dashed p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">📌 Sản phẩm đang ghim</p>
           <p className="mt-1 text-sm text-zinc-500">Chưa ghim sản phẩm. Người điều khiển sẽ ghim khi phiên phát có mặt hàng nổi bật.</p>

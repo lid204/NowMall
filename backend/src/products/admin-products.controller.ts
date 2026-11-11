@@ -2,8 +2,7 @@ import { Body, Controller, Get, Param, Patch, Query, UseGuards } from '@nestjs/c
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
-import { ProductStatus } from '@prisma/client';
-import { ProductQueryDto } from './dto/product-query.dto.js';
+import { AdminProductQueryDto } from './dto/admin-product-query.dto.js';
 import { UpdateProductStatusDto } from './dto/update-product-status.dto.js';
 import { ProductsService } from './products.service.js';
 
@@ -14,11 +13,8 @@ export class AdminProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get()
-  async list(
-    @Query() query: ProductQueryDto,
-    @Query('status') status?: ProductStatus,
-  ) {
-    return this.productsService.adminList({ ...query, status });
+  async list(@Query() query: AdminProductQueryDto) {
+    return this.productsService.adminList(query);
   }
 
   @Get(':id')

@@ -19,6 +19,7 @@ import {
   Card,
   ConfirmDialog,
   ErrorState,
+  Input,
   LinkButton,
   LoadingState,
   PageHeader,
@@ -36,6 +37,9 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [carrierName, setCarrierName] = useState("");
+  const [trackingCode, setTrackingCode] = useState("");
+  const [shipmentMsg, setShipmentMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (authLoading) return;
@@ -73,6 +77,27 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
       setRet(updated);
     } catch (err: unknown) {
       setError(errMsg(err, "Hủy yêu cầu thất bại"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleShipment = async () => {
+    if (carrierName.trim().length === 0 || trackingCode.trim().length === 0) {
+      setShipmentMsg("Vui lòng nhập đơn vị vận chuyển và mã vận đơn.");
+      return;
+    }
+    setBusy(true);
+    setShipmentMsg(null);
+    try {
+      const updated = await returnsApi.submitShipment(id, {
+        carrierName: carrierName.trim(),
+        trackingCode: trackingCode.trim(),
+      });
+      setRet(updated);
+      setShipmentMsg("Đã gửi thông tin vận đơn. Shop sẽ xác nhận khi nhận lại hàng.");
+    } catch (err: unknown) {
+      setShipmentMsg(errMsg(err, "Gửi thông tin vận đơn thất bại"));
     } finally {
       setBusy(false);
     }
@@ -169,6 +194,84 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
           ))}
         </ul>
       </Card>
+
+      {ret.evidenceUrls != null && ret.evidenceUrls.length > 0 && (
+        <Card className="p-4">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Minh chứng</h2>
+          <ul className="mt-2 space-y-1 text-sm">
+            {ret.evidenceUrls.map((url, index) => (
+              <li key={`${url}-${index}`}>
+                <a href={url} target="_blank" rel="noreferrer" className="break-all text-blue-600 underline">
+                  Minh chứng {index + 1}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {(ret.status === "APPROVED" || ret.status === "RETURNING") && (
+        <Card className="border-amber-200 bg-amber-50/60 p-4 dark:border-amber-800 dark:bg-amber-950/30">
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Gửi hàng về shop</h2>
+          <dl className="mt-3 space-y-2 text-sm">
+            <div>
+              <dt className="text-xs text-zinc-500">Địa chỉ nhận hàng trả</dt>
+              <dd className="mt-0.5 font-medium">
+                {ret.returnAddressSnapshot?.address ?? "Shop chưa cung cấp địa chỉ nhận hàng trả. Vui lòng liên hệ shop trước khi gửi."}
+              </dd>
+            </div>
+            {ret.returnAddressSnapshot?.phone != null && (
+              <div>
+                <dt className="text-xs text-zinc-500">Số điện thoại nhận hàng</dt>
+                <dd>{ret.returnAddressSnapshot.phone}</dd>
+              </div>
+            )}
+          </dl>
+          <Alert tone="info" className="mt-3">
+            Đóng gói chắc chắn, giữ nguyên phụ kiện/tem nhãn nếu có và quay video quá trình đóng gói. Không gửi hàng thu tiền.
+          </Alert>
+
+          {ret.status === "APPROVED" ? (
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Đơn vị vận chuyển"
+                value={carrierName}
+                maxLength={100}
+                onChange={(e) => setCarrierName(e.target.value)}
+                placeholder="Ví dụ: GHTK, Viettel Post"
+              />
+              <Input
+                label="Mã vận đơn"
+                value={trackingCode}
+                maxLength={100}
+                onChange={(e) => setTrackingCode(e.target.value)}
+                placeholder="Nhập mã theo dõi"
+              />
+              <div className="sm:col-span-2">
+                <Button loading={busy} onClick={() => void handleShipment()}>
+                  Xác nhận đã gửi hàng
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <dl className="mt-4 space-y-2 rounded-lg bg-white/70 p-3 text-sm dark:bg-zinc-950/40">
+              <div className="flex justify-between gap-3">
+                <dt className="text-zinc-500">Đơn vị vận chuyển</dt>
+                <dd className="font-medium">{ret.returnCarrierName ?? "—"}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-zinc-500">Mã vận đơn</dt>
+                <dd className="font-mono font-medium">{ret.returnTrackingCode ?? "—"}</dd>
+              </div>
+            </dl>
+          )}
+          {shipmentMsg != null && (
+            <Alert tone={shipmentMsg.startsWith("Đã") ? "success" : "error"} className="mt-3">
+              {shipmentMsg}
+            </Alert>
+          )}
+        </Card>
+      )}
 
       {ret.refund != null && (
         <Card className="p-4">

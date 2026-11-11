@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser, type AuthUserPayload } from '../auth/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { CreateReturnDto } from './dto/return.dto.js';
+import { CreateReturnDto, SubmitReturnShipmentDto } from './dto/return.dto.js';
 import { ReturnsService } from './returns.service.js';
 
 @UseGuards(JwtAuthGuard)
@@ -34,5 +34,11 @@ export class ReturnsController {
   @Patch(':id/cancel')
   cancel(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
     return this.returnsService.cancelMyReturn(user.userId, id);
+  }
+
+  /** Buyer submits the return parcel's carrier + tracking (APPROVED → RETURNING). */
+  @Patch(':id/shipment')
+  shipment(@CurrentUser() user: AuthUserPayload, @Param('id') id: string, @Body() dto: SubmitReturnShipmentDto) {
+    return this.returnsService.submitShipment(user.userId, id, dto);
   }
 }

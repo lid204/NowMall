@@ -11,12 +11,14 @@ import { API_URL } from './api';
 export type LiveSocket = Socket;
 
 export function createLiveSocket(): LiveSocket {
-  const token = authStorage.getAccessToken() ?? '';
   return io(`${API_URL.replace(/\/$/, '')}/live`, {
-    auth: { token },
+    auth: (cb) => {
+      cb({ token: authStorage.getAccessToken() ?? '' });
+    },
     transports: ['websocket'],
+    autoConnect: false,
     reconnection: true,
-    reconnectionAttempts: Infinity,
+    reconnectionAttempts: 8,
     reconnectionDelay: 1000,
   });
 }

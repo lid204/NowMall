@@ -50,10 +50,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (initializedRef.current) return;
     initializedRef.current = true;
 
-    void (async () => {
-      await refreshMe();
-      setLoading(false);
-    })();
+    let cancelled = false;
+    void refreshMe().finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [refreshMe]);
 
   const login = useCallback(async (email: string, password: string): Promise<AuthUser> => {

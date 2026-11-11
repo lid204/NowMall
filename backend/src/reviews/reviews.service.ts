@@ -69,8 +69,8 @@ export class ReviewsService {
     if (orderItem == null || orderItem.productId !== productId || orderItem.order.userId !== userId) {
       throw new NotFoundException('Order item not found');
     }
-    if (orderItem.order.status !== 'DELIVERED') {
-      throw new BadRequestException('You can only review delivered orders');
+    if (orderItem.order.status !== 'DELIVERED' && orderItem.order.status !== 'COMPLETED') {
+      throw new BadRequestException('You can only review delivered or completed orders');
     }
 
     const existing = await this.prisma.review.findUnique({ where: { orderItemId } });

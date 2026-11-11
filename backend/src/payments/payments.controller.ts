@@ -8,7 +8,6 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
 import { CurrentUser, type AuthUserPayload } from '../auth/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { CreateVnpayPaymentDto } from './dto/create-payment.dto.js';
@@ -21,9 +20,13 @@ export class PaymentsController {
 
   /** Create a Payment (PENDING) + VNPAY sandbox redirect URL. */
   @Post('vnpay/create')
-  create(@CurrentUser() user: AuthUserPayload, @Body() dto: CreateVnpayPaymentDto, req: Request) {
-    void req;
-    return this.paymentsService.createVnpayPayment(user.userId, dto.itemIds, dto.promotionCode);
+  create(@CurrentUser() user: AuthUserPayload, @Body() dto: CreateVnpayPaymentDto) {
+    return this.paymentsService.createVnpayPayment(
+      user.userId,
+      dto.itemIds,
+      dto.promotionCode,
+      dto.addressId,
+    );
   }
 
   @Get()
@@ -55,8 +58,13 @@ export class VnpayReturnController {
     return this.paymentsService.handleVnpayReturn(query);
   }
 
+  /**
+   * Phase F5 — server-to-server IPN. Responds in the VNPAY RspCode envelope:
+   * 00 Confirm Success · 01 Order not found · 02 Order already confirmed ·
+   * 04 Invalid Amount · 97 Invalid Checksum · 99 Unknown error.
+   */
   @Get('ipn')
   handleIpn(@Query() query: Record<string, string | string[] | undefined>) {
-    return this.paymentsService.handleVnpayReturn(query);
+    return this.paymentsService.handleVnpayIpn(query);
   }
 }

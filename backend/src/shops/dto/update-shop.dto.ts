@@ -16,4 +16,15 @@ export class UpdateShopDto {
   @IsUrl()
   @MaxLength(500)
   logo?: string;
+
+  /** Address buyers ship returned goods to (shown after a return is approved). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  returnAddress?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  returnPhone?: string;
 }

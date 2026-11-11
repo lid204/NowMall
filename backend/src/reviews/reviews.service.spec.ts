@@ -79,8 +79,38 @@ describe('ReviewsService', () => {
     expect(prisma.review.create).toHaveBeenCalledTimes(1);
   });
 
-  // B: Reject review when order not DELIVERED
-  it('rejects review when order is not DELIVERED', async () => {
+  it('creates review on COMPLETED order', async () => {
+    prisma.orderItem.findUnique.mockResolvedValue(
+      makeOrderItem({ order: { id: 'o1', orderCode: 'ORD-TEST-1', userId: 'u1', shopId: 'shop1', status: 'COMPLETED' } }),
+    );
+    prisma.review.findUnique.mockResolvedValue(null);
+    prisma.review.create.mockResolvedValue({
+      id: 'rev-completed',
+      userId: 'u1',
+      productId: 'p1',
+      orderId: 'o1',
+      orderItemId: 'oi1',
+      rating: 5,
+      content: 'Completed order review',
+      createdAt: new Date(),
+      product: { id: 'p1', name: 'Product 1', slug: 'product-1' },
+      user: { id: 'u1', fullName: 'User 1' },
+      order: { id: 'o1', orderCode: 'ORD-TEST-1', status: 'COMPLETED' },
+    });
+
+    const result = await service.createReview('u1', {
+      productId: 'p1',
+      orderItemId: 'oi1',
+      rating: 5,
+      content: 'Completed order review',
+    });
+
+    expect(result.id).toBe('rev-completed');
+    expect(prisma.review.create).toHaveBeenCalledTimes(1);
+  });
+
+  // B: Reject review when order is neither DELIVERED nor COMPLETED
+  it('rejects review when order is not delivered or completed', async () => {
     prisma.orderItem.findUnique.mockResolvedValue(
       makeOrderItem({ order: { id: 'o1', orderCode: 'ORD-TEST-1', userId: 'u1', shopId: 'shop1', status: 'SHIPPING' } }),
     );

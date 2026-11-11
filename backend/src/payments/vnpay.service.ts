@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 
 export type VnpayConfig = {
@@ -28,29 +28,48 @@ export type BuildPaymentUrlInput = {
  */
 @Injectable()
 export class VnpayService {
+  private readonly logger = new Logger(VnpayService.name);
+
+  /**
+   * Resolves a logical setting from its canonical VNPAY_* name or the legacy
+   * VNP_* alias. Empty strings count as missing, never as valid values.
+   */
+  private readEnv(...names: string[]): string | undefined {
+    for (const name of names) {
+      const value = process.env[name];
+      if (value != null && value !== '') return value;
+    }
+    return undefined;
+  }
+
   getConfig(): VnpayConfig {
-    const tmnCode = process.env.VNPAY_TMN_CODE;
-    const hashSecret = process.env.VNPAY_HASH_SECRET;
-    const url = process.env.VNPAY_URL;
-    const returnUrl = process.env.VNPAY_RETURN_URL;
-    if (
-      tmnCode == null ||
-      tmnCode === '' ||
-      hashSecret == null ||
-      hashSecret === '' ||
-      url == null ||
-      url === '' ||
-      returnUrl == null ||
-      returnUrl === ''
-    ) {
+    const tmnCode = this.readEnv('VNPAY_TMN_CODE', 'VNP_TMN_CODE');
+    const hashSecret = this.readEnv('VNPAY_HASH_SECRET', 'VNP_HASH_SECRET');
+    const url = this.readEnv('VNPAY_URL', 'VNP_URL');
+    const returnUrl = this.readEnv('VNPAY_RETURN_URL', 'VNP_RETURN_URL');
+    const ipnUrl = this.readEnv('VNPAY_IPN_URL', 'VNP_IPN_URL');
+
+    const missing: string[] = [];
+    if (tmnCode == null) missing.push('VNPAY_TMN_CODE (hoặc VNP_TMN_CODE)');
+    if (hashSecret == null) missing.push('VNPAY_HASH_SECRET (hoặc VNP_HASH_SECRET)');
+    if (url == null) missing.push('VNPAY_URL (hoặc VNP_URL)');
+    if (returnUrl == null) missing.push('VNPAY_RETURN_URL (hoặc VNP_RETURN_URL)');
+
+    if (missing.length > 0) {
+      // Log names only — never values (the hash secret must not leak).
+      for (const name of missing) {
+        this.logger.error(`[VNPAY Error] Thiếu biến môi trường: ${name}`);
+      }
       throw new BadRequestException('VNPAY is not configured');
     }
+
+    // Non-null assertions are safe: every required name was checked above.
     return {
-      tmnCode,
-      hashSecret,
-      url,
-      returnUrl,
-      ipnUrl: process.env.VNPAY_IPN_URL,
+      tmnCode: tmnCode as string,
+      hashSecret: hashSecret as string,
+      url: url as string,
+      returnUrl: returnUrl as string,
+      ipnUrl,
     };
   }
 
@@ -65,24 +84,28 @@ export class VnpayService {
       vnp_Version: '2.1.0',
       vnp_Command: 'pay',
       vnp_TmnCode: cfg.tmnCode,
-      // VNPAY expects amount * 100 (no decimals).
-      vnp_Amount: String(input.amount * 100),
+      // VNPAY expects amount * 100 as an integer string (no decimals).
+      vnp_Amount: String(Math.floor(input.amount * 100)),
       vnp_CurrCode: 'VND',
       vnp_TxnRef: input.txnRef,
       vnp_OrderInfo: input.orderInfo,
       vnp_OrderType: 'other',
       vnp_Locale: 'vn',
       vnp_ReturnUrl: cfg.returnUrl,
+      // VNPAY requires yyyyMMddHHmmss in GMT+7 (Vietnam time).
       vnp_CreateDate: this.nowCompact(),
-      vnp_IpAddress: input.ipAddress || '127.0.0.1',
+      vnp_IpAddr: input.ipAddress || '127.0.0.1',
     };
-    if (cfg.ipnUrl != null && cfg.ipnUrl !== '') {
-      params.vnp_IpnUrl = cfg.ipnUrl;
-    }
+    // NOTE: vnp_IpnUrl is intentionally NOT sent — VNPAY rejects unknown
+    // params in the payment request URL (signature mismatch).
 
-    const query = this.buildQueryString(params);
-    const hash = this.sign(query, cfg.hashSecret);
-    return `${cfg.url}?${query}&vnp_SecureHash=${hash}&vnp_SecureHashType=SHA512`;
+    // VNPAY sample flow: sortObject once, then signData and the redirect
+    // query string are the SAME string — they can never diverge.
+    const sorted = this.sortObject(params);
+    const signData = this.stringifySortedObject(sorted);
+    const signedHash = this.sign(signData, cfg.hashSecret);
+
+    return `${cfg.url}?${signData}&vnp_SecureHash=${signedHash}&vnp_SecureHashType=SHA512`;
   }
 
   /**
@@ -112,7 +135,10 @@ export class VnpayService {
       params[k] = v;
     }
 
-    const expected = this.sign(this.buildQueryString(params), cfg.hashSecret).toLowerCase();
+    const expected = this.sign(
+      this.stringifySortedObject(this.sortObject(params)),
+      cfg.hashSecret,
+    ).toLowerCase();
     if (expected !== receivedHash) {
       return { valid: false, params: flat, reason: 'signature mismatch' };
     }
@@ -137,21 +163,50 @@ export class VnpayService {
 
   // ----- helpers -----
 
-  private buildQueryString(params: Record<string, string>): string {
-    const keys = Object.keys(params).sort();
-    return keys.map((k) => `${k}=${encodeURIComponent(params[k] ?? '')}`).join('&');
+  /**
+   * VNPAY's canonical Node.js sample: encode key names, sort those encoded
+   * names, encode values and replace encoded spaces with `+`.
+   */
+  private sortObject(obj: Record<string, string>): Record<string, string> {
+    const sorted: Record<string, string> = {};
+    const keys: string[] = [];
+    for (const key in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        keys.push(encodeURIComponent(key));
+      }
+    }
+    keys.sort();
+    for (const key of keys) {
+      const value = obj[key];
+      if (value == null) continue;
+      sorted[key] = encodeURIComponent(value).replace(/%20/g, '+');
+    }
+    return sorted;
+  }
+
+  private stringifySortedObject(sorted: Record<string, string>): string {
+    return Object.keys(sorted)
+      .map((key) => `${key}=${sorted[key]}`)
+      .join('&');
   }
 
   private sign(query: string, secret: string): string {
-    return createHmac('sha512', secret).update(query, 'utf8').digest('hex').toUpperCase();
+    // VNPAY expects lowercase hex — no .toUpperCase().
+    return createHmac('sha512', secret).update(query, 'utf8').digest('hex');
   }
 
   private nowCompact(): string {
-    const d = new Date();
+    // Build from a UTC-shifted Date so the result is stable regardless of the
+    // backend host's configured timezone. Vietnam is UTC+7 year-round.
+    const vietnamTime = new Date(Date.now() + 7 * 60 * 60 * 1000);
     const p = (n: number) => String(n).padStart(2, '0');
     return (
-      `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
-      `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+      `${vietnamTime.getUTCFullYear()}${p(vietnamTime.getUTCMonth() + 1)}${p(
+        vietnamTime.getUTCDate(),
+      )}` +
+      `${p(vietnamTime.getUTCHours())}${p(vietnamTime.getUTCMinutes())}${p(
+        vietnamTime.getUTCSeconds(),
+      )}`
     );
   }
 }

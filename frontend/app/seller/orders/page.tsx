@@ -9,6 +9,7 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  Input,
   LoadingState,
   Modal,
   OrderStatusBadge,
@@ -68,6 +69,10 @@ export default function SellerOrdersPage() {
   const [detail, setDetail] = useState<Order | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Thông tin vận chuyển nhập tay kèm theo chuyển trạng thái sang SHIPPING.
+  const [trackingOpenFor, setTrackingOpenFor] = useState<string | null>(null);
+  const [tracking, setTracking] = useState({ carrierName: "", trackingCode: "", estimatedDelivery: "" });
 
   const statuses = TAB_TO_STATUSES[tab];
 
@@ -132,6 +137,11 @@ export default function SellerOrdersPage() {
     try {
       const d = await sellerOrdersApi.get(id);
       setDetail(d);
+      setTracking({
+        carrierName: d.carrierName ?? "",
+        trackingCode: d.trackingCode ?? "",
+        estimatedDelivery: d.estimatedDelivery?.slice(0, 10) ?? "",
+      });
     } catch (err: unknown) {
       setDetailError(errMsg(err, "Không tải được chi tiết đơn hàng."));
     } finally {
@@ -140,10 +150,32 @@ export default function SellerOrdersPage() {
   };
 
   const updateStatus = async (id: string, next: OrderStatus) => {
+    if (next === "SHIPPING" && trackingOpenFor !== id) {
+      const source = detailId === id ? detail : orders?.data.find((o) => o.id === id) ?? null;
+      setTracking({
+        carrierName: source?.carrierName ?? "",
+        trackingCode: source?.trackingCode ?? "",
+        estimatedDelivery: source?.estimatedDelivery?.slice(0, 10) ?? "",
+      });
+      setTrackingOpenFor(id);
+      return;
+    }
+    if (next === "SHIPPING" && (tracking.carrierName.trim() === "" || tracking.trackingCode.trim() === "")) {
+      push("error", "Vui lòng nhập đơn vị vận chuyển và mã vận đơn.");
+      return;
+    }
     setBusyId(id);
     try {
-      const updated = await sellerOrdersApi.updateStatus(id, next);
+      const trackingPayload = next === "SHIPPING"
+        ? {
+            carrierName: tracking.carrierName.trim(),
+            trackingCode: tracking.trackingCode.trim(),
+            ...(tracking.estimatedDelivery !== "" ? { estimatedDelivery: new Date(`${tracking.estimatedDelivery}T00:00:00`).toISOString() } : {}),
+          }
+        : undefined;
+      const updated = await sellerOrdersApi.updateStatus(id, next, trackingPayload);
       push("success", `Đã chuyển đơn sang "${statusLabel(ORDER_STATUS_LABELS, next)}".`);
+      setTrackingOpenFor(null);
       setOrders((prev) =>
         prev == null ? prev : { ...prev, data: prev.data.map((o) => (o.id === id ? updated : o)) },
       );
@@ -238,6 +270,34 @@ export default function SellerOrdersPage() {
                       )}
                     </div>
                   </div>
+
+                  {trackingOpenFor === o.id && o.status === "PACKED" && (
+                    <div className="mt-3 grid gap-3 rounded-lg bg-zinc-50 p-3 sm:grid-cols-3 dark:bg-zinc-900">
+                      <Input
+                        label="Đơn vị vận chuyển"
+                        placeholder="Ví dụ: GHTK"
+                        value={tracking.carrierName}
+                        onChange={(e) => setTracking((v) => ({ ...v, carrierName: e.target.value }))}
+                        required
+                      />
+                      <Input
+                        label="Mã vận đơn"
+                        value={tracking.trackingCode}
+                        onChange={(e) => setTracking((v) => ({ ...v, trackingCode: e.target.value }))}
+                        required
+                      />
+                      <Input
+                        label="Ngày giao dự kiến"
+                        type="date"
+                        value={tracking.estimatedDelivery}
+                        onChange={(e) => setTracking((v) => ({ ...v, estimatedDelivery: e.target.value }))}
+                      />
+                      <div className="flex gap-2 sm:col-span-3">
+                        <Button size="sm" loading={busyId === o.id} onClick={() => void updateStatus(o.id, "SHIPPING")}>Xác nhận giao hàng</Button>
+                        <Button size="sm" variant="outline" onClick={() => setTrackingOpenFor(null)}>Hủy</Button>
+                      </div>
+                    </div>
+                  )}
                 </Card>
               </li>
             ))}
@@ -310,6 +370,28 @@ export default function SellerOrdersPage() {
             <p className="text-xs text-zinc-500">
               Khách: {detail.user?.fullName ?? detail.user?.email ?? detail.userId} · {fmtDateTime(detail.createdAt)}
             </p>
+
+            {detail.carrierName != null && detail.trackingCode != null && (
+              <div className="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
+                <p><span className="font-medium">Vận chuyển:</span> {detail.carrierName}</p>
+                <p><span className="font-medium">Mã vận đơn:</span> {detail.trackingCode}</p>
+                {detail.estimatedDelivery != null && (
+                  <p><span className="font-medium">Giao dự kiến:</span> {fmtDateTime(detail.estimatedDelivery)}</p>
+                )}
+              </div>
+            )}
+
+            {trackingOpenFor === detail.id && detail.status === "PACKED" && (
+              <div className="grid gap-3 rounded-lg border border-zinc-200 p-3 sm:grid-cols-3 dark:border-zinc-800">
+                <Input label="Đơn vị vận chuyển" value={tracking.carrierName} onChange={(e) => setTracking((v) => ({ ...v, carrierName: e.target.value }))} required />
+                <Input label="Mã vận đơn" value={tracking.trackingCode} onChange={(e) => setTracking((v) => ({ ...v, trackingCode: e.target.value }))} required />
+                <Input label="Ngày giao dự kiến" type="date" value={tracking.estimatedDelivery} onChange={(e) => setTracking((v) => ({ ...v, estimatedDelivery: e.target.value }))} />
+                <div className="flex gap-2 sm:col-span-3">
+                  <Button size="sm" loading={busyId === detail.id} onClick={() => void updateStatus(detail.id, "SHIPPING")}>Xác nhận giao hàng</Button>
+                  <Button size="sm" variant="outline" onClick={() => setTrackingOpenFor(null)}>Hủy</Button>
+                </div>
+              </div>
+            )}
 
             <div>
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Sản phẩm</h3>

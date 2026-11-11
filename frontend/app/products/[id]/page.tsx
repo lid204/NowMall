@@ -247,21 +247,34 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
 }
 
 function ProductReviewsSection({ productId }: { productId: string }) {
-  const [avg, setAvg] = useState("0.00");
-  const [cnt, setCnt] = useState(0);
+  const [avg, setAvg] = useState<string | null>(null);
+  const [cnt, setCnt] = useState<number | null>(null);
+  const [summaryError, setSummaryError] = useState(false);
   const [reviews, setReviews] = useState<Review[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
+    setAvg(null);
+    setCnt(null);
+    setSummaryError(false);
+    setError(null);
+    setReviews(null);
+    setLoadingMore(false);
     void reviewsApi
       .productSummary(productId)
       .then((r) => {
         setAvg(r.average);
         setCnt(r.count);
+        setSummaryError(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A failed summary is not a zero-rating product — keep it unknown so
+        // the UI does not report a false 0.00/5 average.
+        setSummaryError(true);
+      });
     void reviewsApi
       .productReviews(productId, { page: 1, limit: 10 })
       .then((r) => {
@@ -275,24 +288,37 @@ function ProductReviewsSection({ productId }: { productId: string }) {
       });
   }, [productId]);
 
-  const loadMore = () => {
+  const loadMore = async () => {
+    if (loadingMore) return;
     const next = page + 1;
-    void reviewsApi.productReviews(productId, { page: next, limit: 10 }).then((r) => {
+    setLoadingMore(true);
+    try {
+      const r = await reviewsApi.productReviews(productId, { page: next, limit: 10 });
       setReviews((p) => [...(p ?? []), ...r.data]);
       setPage(next);
       setHasMore(r.data.length === 10 && (r.meta.total ?? 0) > next * 10);
-    });
+    } catch (err: unknown) {
+      setError(errMsg(err, "Không tải được thêm đánh giá"));
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   return (
     <section className="mt-10" aria-label="Đánh giá sản phẩm">
       <Card className="p-5">
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">Đánh giá ({cnt})</h2>
-          <div className="flex items-center gap-2">
-            <Stars value={Number(avg)} />
-            <span className="text-sm text-zinc-500">{avg} / 5</span>
-          </div>
+          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+            Đánh giá {cnt != null ? `(${cnt})` : ""}
+          </h2>
+          {summaryError ? (
+            <span className="text-sm text-zinc-500">Chưa tải được điểm tóm tắt.</span>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Stars value={Number(avg ?? "0")} />
+              <span className="text-sm text-zinc-500">{avg ?? "—"} / 5</span>
+            </div>
+          )}
         </div>
 
         {reviews == null && error == null && (
@@ -323,7 +349,7 @@ function ProductReviewsSection({ productId }: { productId: string }) {
               ))}
             </ul>
             {hasMore && (
-              <Button variant="outline" size="sm" className="mt-3" onClick={loadMore}>
+              <Button variant="outline" size="sm" className="mt-3" loading={loadingMore} onClick={() => void loadMore()}>
                 Xem thêm đánh giá
               </Button>
             )}

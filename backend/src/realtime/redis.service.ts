@@ -112,6 +112,74 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return `${keyPrefix()}live:conn:${socketId}`;
   }
 
+  /** Per-user socket SET key (multi-tab presence, Phase D3). */
+  liveUserSocketsKey(livestreamId: string, userId: string): string {
+    return `${keyPrefix()}live:${livestreamId}:user:${userId}:sockets`;
+  }
+
+  // ── atomic unique-user presence (multi-tab, Phase F4) ─────────────────
+
+  /**
+   * Atomically records a socket and its unique viewer identity. The room count
+   * comes from the user-id SET, so opening more tabs never increases it.
+   */
+  async addPresence(livestreamId: string, userId: string, socketId: string): Promise<number | null> {
+    if (this.client == null) {
+      return null;
+    }
+    try {
+      const result = await this.client.eval(
+        `redis.call('SADD', KEYS[1], ARGV[1])
+         redis.call('SADD', KEYS[2], ARGV[2])
+         return redis.call('SCARD', KEYS[2])`,
+        2,
+        this.liveUserSocketsKey(livestreamId, userId),
+        this.liveViewersKey(livestreamId),
+        socketId,
+        userId,
+      );
+      return Number(result);
+    } catch (err) {
+      this.logger.warn(`addPresence failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Atomically removes one socket. The user leaves the viewer SET only when
+   * their last tab disconnects, preventing a reconnect/disconnect race from
+   * deleting active presence.
+   */
+  async removePresence(
+    livestreamId: string,
+    userId: string,
+    socketId: string,
+  ): Promise<number | null> {
+    if (this.client == null) {
+      return null;
+    }
+    try {
+      const result = await this.client.eval(
+        `redis.call('SREM', KEYS[1], ARGV[1])
+         local remaining = redis.call('SCARD', KEYS[1])
+         if remaining == 0 then
+           redis.call('DEL', KEYS[1])
+           redis.call('SREM', KEYS[2], ARGV[2])
+         end
+         return redis.call('SCARD', KEYS[2])`,
+        2,
+        this.liveUserSocketsKey(livestreamId, userId),
+        this.liveViewersKey(livestreamId),
+        socketId,
+        userId,
+      );
+      return Number(result);
+    } catch (err) {
+      this.logger.warn(`removePresence failed: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
   // ── presence (SADD / SREM / SCARD — never GET+SET) ──────────────────
 
   async addViewer(livestreamId: string, userId: string): Promise<number | null> {
@@ -156,7 +224,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async setRoomState(
     livestreamId: string,
-    state: { status?: string; pinnedProductId?: string | null; likeCount?: number },
+    state: {
+      status?: string;
+      pinnedProductId?: string | null;
+      pinnedProductIds?: string[] | null;
+      likeCount?: number;
+    },
   ): Promise<void> {
     if (this.client == null) {
       return;
@@ -169,6 +242,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       if (state.pinnedProductId !== undefined) {
         flat.pinnedProductId = state.pinnedProductId ?? '';
       }
+      if (state.pinnedProductIds !== undefined) {
+        // JSON array; empty list stored as '' so absence and "no pins" stay
+        // distinguishable from a parse failure on read.
+        flat.pinnedProductIds =
+          state.pinnedProductIds != null && state.pinnedProductIds.length > 0
+            ? JSON.stringify(state.pinnedProductIds)
+            : '';
+      }
       if (state.likeCount !== undefined) {
         flat.likeCount = String(state.likeCount);
       }
@@ -180,19 +261,35 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async getRoomState(
-    livestreamId: string,
-  ): Promise<{ status: string | null; pinnedProductId: string | null; likeCount: number | null }> {
-    const empty = { status: null, pinnedProductId: null, likeCount: null };
+  async getRoomState(livestreamId: string): Promise<{
+    status: string | null;
+    pinnedProductId: string | null;
+    pinnedProductIds: string[] | null;
+    likeCount: number | null;
+  }> {
+    const empty = { status: null, pinnedProductId: null, pinnedProductIds: null, likeCount: null };
     if (this.client == null) {
       return empty;
     }
     try {
       const raw = await this.client.hgetall(this.liveStateKey(livestreamId));
+      let pinnedProductIds: string[] | null = null;
+      if (raw.pinnedProductIds != null && raw.pinnedProductIds !== '') {
+        try {
+          const parsed: unknown = JSON.parse(raw.pinnedProductIds);
+          if (Array.isArray(parsed)) {
+            pinnedProductIds = parsed.filter((v): v is string => typeof v === 'string');
+          }
+        } catch {
+          // Corrupt cache value — fall back to the legacy single-pin field.
+        }
+      }
+      const legacyPinned =
+        raw.pinnedProductId != null && raw.pinnedProductId !== '' ? raw.pinnedProductId : null;
       return {
         status: raw.status ?? null,
-        pinnedProductId:
-          raw.pinnedProductId != null && raw.pinnedProductId !== '' ? raw.pinnedProductId : null,
+        pinnedProductId: legacyPinned ?? pinnedProductIds?.[0] ?? null,
+        pinnedProductIds,
         likeCount: raw.likeCount != null && raw.likeCount !== '' ? Number(raw.likeCount) : null,
       };
     } catch (err) {
@@ -322,6 +419,25 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       await this.client.expire(this.liveViewersKey(livestreamId), ttlSeconds);
       await this.client.expire(this.liveStateKey(livestreamId), ttlSeconds);
       await this.client.expire(this.liveLikeCountKey(livestreamId), ttlSeconds);
+      // Per-user socket SETs (Phase D3) are keyed by user, so they have to be
+      // discovered by pattern. SCAN (not KEYS) keeps the server responsive.
+      const pattern = `${keyPrefix()}live:${livestreamId}:user:*:sockets`;
+      const found: string[] = [];
+      let cursor = '0';
+      do {
+        const [next, keys] = await this.client.scan(
+          cursor,
+          'MATCH',
+          pattern,
+          'COUNT',
+          100,
+        );
+        cursor = next;
+        found.push(...keys);
+      } while (cursor !== '0');
+      for (const key of found) {
+        await this.client.expire(key, ttlSeconds);
+      }
     } catch (err) {
       this.logger.warn(`expireStreamKeys failed: ${(err as Error).message}`);
     }

@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AdminDashboardModule } from './admin-dashboard/admin-dashboard.module.js';
+import { AddressesModule } from './addresses/addresses.module.js';
 import { AdminFinanceModule } from './admin-finance/admin-finance.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CartModule } from './cart/cart.module.js';
@@ -22,11 +24,15 @@ import { ReturnsModule } from './returns/returns.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
 import { ShippingModule } from './shipping/shipping.module.js';
 import { ShopsModule } from './shops/shops.module.js';
+import { StreamingModule } from './streaming/streaming.module.js';
 import { UsersModule } from './users/users.module.js';
+import { WalletsModule } from './wallets/wallets.module.js';
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     PrismaModule,
+    AddressesModule,
     UsersModule,
     AuthModule,
     HealthModule,
@@ -47,7 +53,9 @@ import { UsersModule } from './users/users.module.js';
     ReturnsModule,
     RefundsModule,
     LivestreamsModule,
+    StreamingModule,
     RealtimeModule,
+    WalletsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

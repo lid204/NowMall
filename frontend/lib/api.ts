@@ -31,6 +31,51 @@ export interface Paged<T> {
   meta: { page: number; limit: number; total: number; totalPages: number };
 }
 
+export interface UserAddress {
+  id: string;
+  userId: string;
+  receiverName: string;
+  phoneNumber: string;
+  province: string;
+  district: string;
+  ward: string;
+  streetAddress: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AddressInput = Pick<
+  UserAddress,
+  'receiverName' | 'phoneNumber' | 'province' | 'district' | 'ward' | 'streetAddress'
+> & { isDefault?: boolean };
+
+export interface SellerWallet {
+  id: string;
+  shopId: string;
+  balance: string;
+  holdBalance: string;
+  pendingBalance: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WithdrawalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+
+export interface WithdrawalRequest {
+  id: string;
+  shopId: string;
+  amount: string;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+  status: WithdrawalStatus;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  shop?: { id: string; name: string; slug: string };
+}
+
 export interface Shop {
   id: string;
   ownerId: string;
@@ -38,6 +83,8 @@ export interface Shop {
   slug: string;
   description: string | null;
   logo: string | null;
+  returnAddress?: string | null;
+  returnPhone?: string | null;
   status: "PENDING" | "ACTIVE" | "SUSPENDED";
   createdAt: string;
   updatedAt: string;
@@ -122,7 +169,15 @@ async function request<T>(
     headers,
   });
 
-  const body: unknown = await res.json().catch(() => null);
+  const text = await res.text();
+  let body: unknown = null;
+  if (text !== "") {
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      body = null;
+    }
+  }
 
   if (!res.ok) {
     const err = body as { message?: string | string[] } | null;
@@ -134,12 +189,55 @@ async function request<T>(
     throw error;
   }
 
+  if (res.status === 204) return undefined as T;
+  if (body == null) {
+    const error: ApiError = {
+      statusCode: res.status,
+      message: "Máy chủ trả về dữ liệu không hợp lệ.",
+    };
+    throw error;
+  }
+
   return body as T;
 }
 
-function authed<T>(path: string, options: RequestInit = {}): Promise<T> {
+/**
+ * Single-flight access-token refresh. Concurrent 401s share one refresh call
+ * so an expired token does not turn every dashboard request into a failure.
+ */
+let refreshInFlight: Promise<string | null> | null = null;
+
+function refreshAccessToken(): Promise<string | null> {
+  if (refreshInFlight != null) return refreshInFlight;
+  const refreshToken = authStorage.getRefreshToken();
+  if (refreshToken == null) return Promise.resolve(null);
+  const run = (async (): Promise<string | null> => {
+    try {
+      const tokens = await authApi.refresh(refreshToken);
+      authStorage.setTokens(tokens.accessToken, tokens.refreshToken);
+      return tokens.accessToken;
+    } catch {
+      authStorage.clear();
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  refreshInFlight = run;
+  return run;
+}
+
+async function authed<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = authStorage.getAccessToken();
-  return request<T>(path, options, token ?? undefined);
+  try {
+    return await request<T>(path, options, token ?? undefined);
+  } catch (err: unknown) {
+    const statusCode = (err as ApiError | null)?.statusCode;
+    if (statusCode !== 401) throw err;
+    const fresh = await refreshAccessToken();
+    if (fresh == null) throw err;
+    return request<T>(path, options, fresh);
+  }
 }
 
 export const authApi = {
@@ -199,7 +297,13 @@ export const sellerApi = {
   getMyShop: () => authed<Shop>('/shops/me'),
   createShop: (data: { name: string; description?: string; logo?: string }) =>
     authed<Shop>('/shops', { method: 'POST', body: JSON.stringify(data) }),
-  updateShop: (data: { name?: string; description?: string; logo?: string }) =>
+  updateShop: (data: {
+    name?: string;
+    description?: string;
+    logo?: string;
+    returnAddress?: string;
+    returnPhone?: string;
+  }) =>
     authed<Shop>('/shops/me', { method: 'PATCH', body: JSON.stringify(data) }),
   // products
   listProducts: (params: ProductQuery = {}) =>
@@ -368,12 +472,26 @@ export const checkoutApi = {
     }),
 };
 
+export const addressesApi = {
+  list: () => authed<UserAddress[]>('/addresses'),
+  get: (id: string) => authed<UserAddress>(`/addresses/${id}`),
+  create: (data: AddressInput) =>
+    authed<UserAddress>('/addresses', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: Partial<AddressInput>) =>
+    authed<UserAddress>(`/addresses/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  setDefault: (id: string) =>
+    authed<UserAddress>(`/addresses/${id}/default`, { method: 'PATCH', body: '{}' }),
+  remove: (id: string) => authed<{ id: string }>(`/addresses/${id}`, { method: 'DELETE' }),
+};
+
 export const paymentsApi = {
-  createVnpay: (itemIds?: string[]) =>
-    authed<{ payment: Payment; paymentUrl: string }>('/payments/vnpay/create', {
+  createVnpay: (params?: { itemIds?: string[]; addressId?: string } | string[]) => {
+    const normalized = Array.isArray(params) ? { itemIds: params } : (params ?? {});
+    return authed<{ payment: Payment; paymentUrl: string }>('/payments/vnpay/create', {
       method: 'POST',
-      body: JSON.stringify({ itemIds: itemIds ?? [] }),
-    }),
+      body: JSON.stringify(normalized),
+    });
+  },
   list: () => authed<Payment[]>('/payments'),
   get: (id: string) => authed<PaymentDetail>(`/payments/${id}`),
   cancel: (id: string) =>
@@ -384,7 +502,14 @@ export const paymentsApi = {
 };
 
 // ── Phase 5: orders ─────────────────────────────────────
-export type OrderStatus = 'PREPARING' | 'PACKED' | 'SHIPPING' | 'ARRIVED' | 'DELIVERED' | 'CANCELLED';
+export type OrderStatus =
+  | 'PREPARING'
+  | 'PACKED'
+  | 'SHIPPING'
+  | 'ARRIVED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED';
 
 export interface OrderItem {
   id: string;
@@ -417,6 +542,11 @@ export interface Order {
   subtotal: string;
   totalAmount: string;
   shippingAddressSnapshot: unknown;
+  carrierName: string | null;
+  trackingCode: string | null;
+  estimatedDelivery: string | null;
+  deliveredAt: string | null;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
   items?: OrderItem[];
@@ -431,16 +561,50 @@ export const ordersApi = {
   get: (id: string) => authed<Order>(`/orders/${id}`),
   cancel: (id: string) =>
     authed<Order>(`/orders/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+  complete: (id: string) =>
+    authed<Order>(`/orders/${id}/complete`, { method: 'PATCH', body: '{}' }),
 };
 
 export const sellerOrdersApi = {
   list: (params: { status?: string; page?: number; limit?: number } = {}) =>
     authed<Paged<Order>>(`/seller/orders${toQuery(params as unknown as QueryParams)}`),
   get: (id: string) => authed<Order>(`/seller/orders/${id}`),
-  updateStatus: (id: string, status: string) =>
+  updateStatus: (
+    id: string,
+    status: string,
+    tracking?: { carrierName: string; trackingCode: string; estimatedDelivery?: string },
+  ) =>
     authed<Order>(`/seller/orders/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...tracking }),
+    }),
+};
+
+export const sellerWalletApi = {
+  get: () => authed<SellerWallet>('/seller/wallet'),
+  withdrawals: (params: { status?: WithdrawalStatus; page?: number; limit?: number } = {}) =>
+    authed<Paged<WithdrawalRequest>>(`/seller/wallet/withdrawals${toQuery(params as unknown as QueryParams)}`),
+  createWithdrawal: (data: { amount: number; bankName: string; accountNumber: string; accountName: string }) =>
+    authed<WithdrawalRequest>('/seller/wallet/withdrawals', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
+export const adminWithdrawalsApi = {
+  list: (params: { status?: WithdrawalStatus; page?: number; limit?: number } = {}) =>
+    authed<Paged<WithdrawalRequest>>(`/admin/withdrawals${toQuery(params as unknown as QueryParams)}`),
+  approve: (id: string, adminNote?: string) =>
+    authed<WithdrawalRequest>(`/admin/withdrawals/${id}/approve`, {
+      method: 'PATCH', body: JSON.stringify({ adminNote }),
+    }),
+  reject: (id: string, adminNote?: string) =>
+    authed<WithdrawalRequest>(`/admin/withdrawals/${id}/reject`, {
+      method: 'PATCH', body: JSON.stringify({ adminNote }),
+    }),
+  complete: (id: string, adminNote?: string) =>
+    authed<WithdrawalRequest>(`/admin/withdrawals/${id}/complete`, {
+      method: 'PATCH', body: JSON.stringify({ adminNote }),
     }),
 };
 
@@ -448,6 +612,11 @@ export const adminOrdersApi = {
   list: (params: { status?: string; shopId?: string; page?: number; limit?: number } = {}) =>
     authed<Paged<Order>>(`/admin/orders${toQuery(params as unknown as QueryParams)}`),
   get: (id: string) => authed<Order>(`/admin/orders/${id}`),
+  forceRefund: (id: string, reason: string) =>
+    authed<ShopReturn>(`/admin/orders/${id}/force-refund`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
 };
 
 // ── Phase 6: seller analytics ───────────────────────────────────────
@@ -560,6 +729,9 @@ export type ReturnStatus =
   | 'REQUESTED'
   | 'PENDING'
   | 'APPROVED'
+  | 'RETURNING'
+  | 'RETURNED'
+  | 'REFUNDED'
   | 'REJECTED'
   | 'CANCELLED'
   | 'RECEIVED'
@@ -594,6 +766,13 @@ export interface ShopReturn {
   shopId: string;
   reason: string;
   status: ReturnStatus;
+  evidenceUrls?: string[] | null;
+  returnCarrierName?: string | null;
+  returnTrackingCode?: string | null;
+  returnAddressSnapshot?: {
+    address?: string | null;
+    phone?: string | null;
+  } | null;
   adminNote?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -603,7 +782,13 @@ export interface ShopReturn {
   order?: { id: string; orderCode: string; status: string } | null;
   shop?: { id: string; name: string; slug: string } | null;
   user?: { id: string; fullName: string; email: string } | null;
-  refund?: { id: string; amount: string; status: string } | null;
+  refund?: {
+    id: string;
+    amount: string;
+    status: string;
+    holdDebited?: string;
+    processedAt?: string | null;
+  } | null;
 }
 
 export type RefundStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
@@ -614,6 +799,7 @@ export interface Refund {
   orderId: string;
   paymentId: string;
   amount: string;
+  holdDebited?: string;
   status: RefundStatus;
   reason: string | null;
   processedAt: string | null;
@@ -635,13 +821,23 @@ export const reviewsApi = {
 };
 
 export const returnsApi = {
-  create: (data: { orderId: string; items: { orderItemId: string; quantity: number }[]; reason: string }) =>
+  create: (data: {
+    orderId: string;
+    items: { orderItemId: string; quantity: number }[];
+    reason: string;
+    evidenceUrls?: string[];
+  }) =>
     authed<ShopReturn>('/returns', { method: 'POST', body: JSON.stringify(data) }),
   my: (params: { status?: string; page?: number; limit?: number } = {}) =>
     authed<Paged<ShopReturn>>(`/returns/my${toQuery(params as unknown as QueryParams)}`),
   get: (id: string) => authed<ShopReturn>(`/returns/${id}`),
   cancel: (id: string) =>
     authed<ShopReturn>(`/returns/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+  submitShipment: (id: string, data: { carrierName: string; trackingCode: string }) =>
+    authed<ShopReturn>(`/returns/${id}/shipment`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
 };
 
 export const sellerReturnsApi = {
@@ -654,6 +850,8 @@ export const sellerReturnsApi = {
     authed<ShopReturn>(`/seller/returns/${id}/reject`, { method: 'PATCH', body: '{}' }),
   received: (id: string) =>
     authed<ShopReturn>(`/seller/returns/${id}/received`, { method: 'PATCH', body: '{}' }),
+  confirmReceived: (id: string) =>
+    authed<ShopReturn>(`/seller/returns/${id}/confirm-received`, { method: 'PATCH', body: '{}' }),
 };
 
 export const adminReturnsApi = {
@@ -689,7 +887,7 @@ export interface Livestream {
   createdAt: string;
   updatedAt: string;
   shop?: { id: string; name: string; slug: string } | null;
-  products?: { product: { id: string; name: string; slug: string } }[];
+  products?: { isPinned?: boolean; product: Product }[];
 }
 
 export const livestreamsApi = {
@@ -727,6 +925,29 @@ export const livestreamsApi = {
     authed<Livestream>(`/admin/livestreams/${id}/start`, { method: "PATCH", body: "{}" }),
   adminEnd: (id: string) =>
     authed<Livestream>(`/admin/livestreams/${id}/end`, { method: "PATCH", body: "{}" }),
+};
+
+/** Admin-only seller-lives administration (Tabs inside Super Live page). */
+export const adminLivestreamsApi = {
+  list: (params: { status?: string; shopId?: string } = {}) =>
+    authed<Livestream[]>(`/admin/livestreams${toQuery(params as unknown as QueryParams)}`),
+  forceEnd: (id: string) =>
+    authed<Livestream>(`/admin/livestreams/${id}/force-end`, { method: "PATCH", body: "{}" }),
+};
+
+/** Phase 13 — RTMP→HLS streaming infrastructure (no migration, keys HMAC-derived). */
+export const streamingApi = {
+  getStatus: () =>
+    request<{ configured: boolean; publishAuth: boolean; hlsBaseConfigured: boolean }>("/streaming/status"),
+  getIngest: (livestreamId: string) =>
+    authed<{
+      livestreamId: string;
+      streamName: string;
+      streamKey: string;
+      rtmpUrl: string;
+      playbackUrl: string;
+      configured: boolean;
+    }>(`/streaming/ingest/${livestreamId}`),
 };
 
 export { API_URL };

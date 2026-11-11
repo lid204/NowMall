@@ -24,6 +24,7 @@ function makePrisma() {
     livestreamProduct: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
@@ -44,13 +45,15 @@ function makeRedis() {
 
 type Ctx = {
   prisma: ReturnType<typeof makePrisma>;
+  redis: ReturnType<typeof makeRedis>;
   service: LivestreamsService;
 };
 
 function setup(): Ctx {
   const prisma = makePrisma();
-  const service = new LivestreamsService(prisma as never, makeRedis() as never);
-  return { prisma, service };
+  const redis = makeRedis();
+  const service = new LivestreamsService(prisma as never, redis as never);
+  return { prisma, redis, service };
 }
 
 const LIVE = { id: 'ls1', status: 'LIVE', type: 'SHOP', shopId: 'shop1' };
@@ -146,18 +149,53 @@ describe('LivestreamsService', () => {
     expect(await ctx.service.unlikeLivestream('ls1', 'u1')).toEqual({ wasLiked: false });
   });
 
-  it('pinProduct: unpins current then pins new atomically; rejects cross-shop', async () => {
+  it('pinProduct: adds to the pinned set without clearing other pins; rejects cross-shop', async () => {
     ctx.prisma.livestream.findUnique.mockResolvedValue(LIVE);
     ctx.prisma.product.findUnique.mockResolvedValue({ id: 'p1', shopId: 'shop1' });
     ctx.prisma.livestreamProduct.findUnique.mockResolvedValue({ id: 'lp1' });
     ctx.prisma.livestreamProduct.findUniqueOrThrow.mockResolvedValue({ id: 'lp1', isPinned: true });
+    // Another product is already pinned — pinning p1 must keep it pinned.
+    ctx.prisma.livestreamProduct.findMany.mockResolvedValue([
+      { productId: 'p0' },
+      { productId: 'p1' },
+    ]);
     const row = await ctx.service.pinProduct('ls1', 'p1', 'seller1');
     expect(row.isPinned).toBe(true);
-    expect(ctx.prisma.$transaction).toHaveBeenCalledTimes(1);
+    // Only the targeted row is pinned (no room-wide clear updateMany).
+    expect(ctx.prisma.livestreamProduct.updateMany).not.toHaveBeenCalled();
+    expect(ctx.prisma.livestreamProduct.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'lp1' },
+        data: expect.objectContaining({ isPinned: true }),
+      }),
+    );
+    // Redis receives both the legacy singular field and the multi-pin array.
+    expect(ctx.redis.setRoomState).toHaveBeenCalledWith('ls1', {
+      pinnedProductId: 'p0',
+      pinnedProductIds: ['p0', 'p1'],
+    });
 
     ctx.prisma.product.findUnique.mockResolvedValue({ id: 'pX', shopId: 'other-shop' });
     await expect(ctx.service.pinProduct('ls1', 'pX', 'seller1')).rejects.toThrow(
       /does not belong to this shop/,
+    );
+  });
+
+  it('unpinProduct: per-product unpin keeps other pins; no productId clears the room (legacy)', async () => {
+    // Per-product unpin.
+    ctx.prisma.livestreamProduct.findMany.mockResolvedValue([{ productId: 'p0' }]);
+    const remaining = await ctx.service.unpinProduct('ls1', 'p1');
+    expect(remaining).toEqual(['p0']);
+    expect(ctx.prisma.livestreamProduct.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { livestreamId: 'ls1', productId: 'p1', isPinned: true } }),
+    );
+
+    // Legacy room-wide clear when no productId is supplied.
+    ctx.prisma.livestreamProduct.findMany.mockResolvedValue([]);
+    const cleared = await ctx.service.unpinProduct('ls1');
+    expect(cleared).toEqual([]);
+    expect(ctx.prisma.livestreamProduct.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { livestreamId: 'ls1', isPinned: true } }),
     );
   });
 

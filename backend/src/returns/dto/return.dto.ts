@@ -1,4 +1,14 @@
-import { IsArray, IsInt, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class ReturnItemDto {
@@ -22,6 +32,13 @@ export class CreateReturnDto {
   @IsString()
   @MaxLength(500)
   reason!: string;
+
+  /** Optional proof-photo URLs (max 5) attached by the buyer. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsUrl({}, { each: true })
+  evidenceUrls?: string[];
 }
 
 export class UpdateReturnStatusDto {
@@ -29,4 +46,22 @@ export class UpdateReturnStatusDto {
   @IsString()
   @MaxLength(500)
   note?: string;
+}
+
+/** Buyer hands the return parcel to a carrier (APPROVED → RETURNING). */
+export class SubmitReturnShipmentDto {
+  @IsString()
+  @MaxLength(100)
+  carrierName!: string;
+
+  @IsString()
+  @MaxLength(100)
+  trackingCode!: string;
+}
+
+/** Admin force refund for disputes — reason is mandatory for the audit trail. */
+export class AdminForceRefundDto {
+  @IsString()
+  @MaxLength(500)
+  reason!: string;
 }

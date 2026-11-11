@@ -56,4 +56,11 @@ export class SellerReturnsController {
     const shopId = await this.requireShopId(user.userId);
     return this.returnsService.markReceived(shopId, id, user.userId);
   }
+
+  /** Seller confirms the returned goods arrived → refund executes (→ REFUNDED). */
+  @Patch(':id/confirm-received')
+  async confirmReceived(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
+    const shopId = await this.requireShopId(user.userId);
+    return this.returnsService.confirmReceived(shopId, id, user.userId);
+  }
 }

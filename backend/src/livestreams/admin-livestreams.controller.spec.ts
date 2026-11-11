@@ -25,6 +25,7 @@ function makeService() {
     endLivestream: vi.fn(),
     attachProduct: vi.fn(),
     requireLivestream: vi.fn(),
+    listLivestreams: vi.fn(),
   };
 }
 
@@ -152,5 +153,46 @@ describe('AdminLivestreamsController — scope guard (shop streams stay SELLER-o
       ForbiddenException,
     );
     expect(ctx.attachProduct).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdminLivestreamsController — seller-lives administration', () => {
+  let ctx: Ctx;
+
+  beforeEach(() => {
+    ctx = setup();
+  });
+
+  it('lists seller lives (SHOP) through listLivestreams', async () => {
+    ctx.listLivestreams.mockResolvedValue([{ id: 'shopLs', type: 'SHOP' }]);
+    const rows = await ctx.controller.listSellerLives('LIVE', 'shop1');
+    expect(ctx.listLivestreams).toHaveBeenCalledWith({ status: 'LIVE', type: 'SHOP', shopId: 'shop1' });
+    expect(rows).toHaveLength(1);
+  });
+
+  it('without filters returns all seller lives', async () => {
+    ctx.listLivestreams.mockResolvedValue([{ id: 'shopLs', type: 'SHOP' }]);
+    await ctx.controller.listSellerLives(undefined, undefined);
+    expect(ctx.listLivestreams).toHaveBeenCalledWith({ status: undefined, type: 'SHOP', shopId: undefined });
+  });
+
+  it('force-ends a SHOP LIVE stream', async () => {
+    ctx.requireLivestream.mockResolvedValue({ id: 'shopLs', type: 'SHOP', status: 'LIVE' });
+    ctx.endLivestream.mockResolvedValue({ id: 'shopLs', status: 'ENDED' });
+    const row = await ctx.controller.forceEnd(ADMIN, 'shopLs');
+    expect(ctx.endLivestream).toHaveBeenCalledWith('shopLs', 'admin1');
+    expect(row).toMatchObject({ status: 'ENDED' });
+  });
+
+  it('force-end refuses a SUPER livestream', async () => {
+    ctx.requireLivestream.mockResolvedValue(SUPER);
+    await expect(ctx.controller.forceEnd(ADMIN, 'super1')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(ctx.endLivestream).not.toHaveBeenCalled();
+  });
+
+  it('force-end delegates lifecycle validation to the service (ended SHOP)', async () => {
+    ctx.requireLivestream.mockResolvedValue({ id: 'shopLs', type: 'SHOP', status: 'ENDED' });
+    ctx.endLivestream.mockRejectedValue(new Error('Cannot end livestream with status ENDED.'));
+    await expect(ctx.controller.forceEnd(ADMIN, 'shopLs')).rejects.toThrow('Cannot end');
   });
 });

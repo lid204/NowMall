@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { availableQuantity, serializeDecimal } from '../common/serializers.js';
+import { AddressesService, type AddressSnapshot } from '../addresses/addresses.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CartService } from '../cart/cart.service.js';
 import { ShippingService } from '../shipping/shipping.service.js';
@@ -41,6 +42,8 @@ export type CheckoutSummary = {
   total: string;
   itemCount: number;
   paymentMethod: 'VNPAY';
+  /** Immutable copy of the delivery address captured at checkout time. */
+  shippingAddress: AddressSnapshot | null;
 };
 
 /**
@@ -54,10 +57,19 @@ export class CheckoutService {
     private readonly prisma: PrismaService,
     private readonly cartService: CartService,
     private readonly shipping: ShippingService,
+    private readonly addresses: AddressesService,
   ) {}
 
-  async prepare(userId: string, itemIds?: CheckoutItemIds, promotionCode?: string): Promise<CheckoutSummary> {
-    const cart = await this.cartService.ensureCart(userId);
+  async prepare(
+    userId: string,
+    itemIds?: CheckoutItemIds,
+    promotionCode?: string,
+    addressId?: string,
+  ): Promise<CheckoutSummary> {
+    const [cart, shippingAddress] = await Promise.all([
+      this.cartService.ensureCart(userId),
+      this.addresses.resolveForCheckout(userId, addressId),
+    ]);
 
     const where: Prisma.CartItemWhereInput =
       itemIds != null && itemIds.length > 0
@@ -256,6 +268,7 @@ export class CheckoutService {
       total: serializeDecimal(totalCustomerPaid),
       itemCount: items.reduce((n, i) => n + i.quantity, 0),
       paymentMethod: 'VNPAY',
+      shippingAddress,
     };
   }
 }

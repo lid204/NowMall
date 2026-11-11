@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 /** live:join / live:leave */
 export class LivestreamRoomDto {
@@ -42,4 +42,20 @@ export class PinProductDto {
   @IsString()
   @IsNotEmpty()
   productId!: string;
+}
+
+/**
+ * live:unpin-product. With `productId` only that product is unpinned;
+ * without it the whole room's pins are cleared (legacy behaviour kept for
+ * old clients).
+ */
+export class UnpinProductDto {
+  @IsString()
+  @IsNotEmpty()
+  livestreamId!: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  productId?: string;
 }

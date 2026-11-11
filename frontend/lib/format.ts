@@ -44,6 +44,7 @@ export const ORDER_STATUS_LABELS: Record<string, string> = {
   SHIPPING: "Đang giao",
   ARRIVED: "Đã đến nơi",
   DELIVERED: "Đã giao",
+  COMPLETED: "Hoàn tất",
   CANCELLED: "Đã hủy",
 };
 
@@ -51,6 +52,9 @@ export const RETURN_STATUS_LABELS: Record<string, string> = {
   REQUESTED: "Yêu cầu mới",
   PENDING: "Yêu cầu mới",
   APPROVED: "Đã duyệt",
+  RETURNING: "Đang trả hàng",
+  RETURNED: "Shop đã nhận hàng",
+  REFUNDED: "Đã hoàn tiền",
   REJECTED: "Bị từ chối",
   CANCELLED: "Đã hủy",
   RECEIVED: "Đã nhận hàng trả",
@@ -70,6 +74,13 @@ export const PRODUCT_STATUS_LABELS: Record<string, string> = {
   DRAFT: "Nháp",
   ACTIVE: "Đang bán",
   INACTIVE: "Tạm tắt",
+};
+
+export const WITHDRAWAL_STATUS_LABELS: Record<string, string> = {
+  PENDING: "Chờ duyệt",
+  APPROVED: "Đã duyệt",
+  REJECTED: "Đã từ chối",
+  COMPLETED: "Đã hoàn tất",
 };
 
 export const SHOP_STATUS_LABELS: Record<string, string> = {

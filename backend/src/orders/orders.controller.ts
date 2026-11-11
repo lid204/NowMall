@@ -19,7 +19,14 @@ export class OrdersController {
 
   @Get(':id')
   detail(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
-    return this.ordersService.getMyOrder(user.userId, id);
+    return user.role === 'ADMIN'
+      ? this.ordersService.getAdminOrder(id)
+      : this.ordersService.getMyOrder(user.userId, id);
+  }
+
+  @Patch(':id/complete')
+  complete(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
+    return this.ordersService.completeMyOrder(user.userId, id);
   }
 
   @Patch(':id/cancel')

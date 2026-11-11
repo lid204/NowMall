@@ -1,0 +1,116 @@
+# Phase 13 — NowMall streaming server (nginx + nginx-rtmp).
+#
+# Pipeline: OBS / camera → RTMP ingest (1935) → nginx-rtmp remux → HLS segments
+# on disk → nginx HTTP (8080) → <video> in the browser.
+#
+# Two distinct addresses matter and must not be confused:
+#   * internal (this file) — how the streaming server writes HLS to disk and
+#     how a container on the same network reaches it.
+#   * public (env vars)    — what a browser or OBS on the host uses.
+#
+# Publish authorisation: `on_publish` posts the stream name to the NowMall
+# backend, which verifies ownership + livestream status + stream key before
+# nginx-rtmp accepts the session. `RTMP_PUBLISH_AUTH_URL` is injected by the
+# container entrypoint from RTMP_PUBLISH_AUTH_URL (internal URL — the
+# streaming container reaches the backend over the compose network).
+
+worker_processes auto;
+error_log /var/log/nginx/error.log warn;
+pid /var/run/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+rtmp {
+    server {
+        listen 1935;
+        chunk_size 4096;
+
+        # Max connect / publish / play timeouts keep a stuck publisher from
+        # occupying a slot forever.
+        timeout 10s;
+
+        application live {
+            live on;
+
+            # Record nothing by default. OBS/camera → HLS only.
+            record off;
+
+            # A publisher must present <livestreamId>.<streamKey>.
+            # The backend decides; see on_publish below.
+#__PUBLISH_AUTH__
+
+            hls on;
+            hls_path /var/lib/nginx/hls;
+            hls_fragment 2s;
+            hls_playlist_length 10s;
+            hls_continuous off;
+
+            # One directory per stream so the public playlist URL is
+            #   <hls_base>/<livestreamId>/index.m3u8
+            # The directory is named by the livestream id ONLY — the stream key
+            # travels in the RTMP query string (?key=…), which nginx-rtmp hands
+            # to on_publish but never puts on disk or in a public URL.
+            hls_nested on;
+
+            # Safe cleanup: nginx-rtmp only ever deletes files it generated
+            # under hls_path. Nothing outside the HLS root is touched.
+            hls_cleanup on;
+
+            # Segments are served as .ts / playlists as .m3u8 (see http block).
+            meta off;
+        }
+    }
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    access_log /var/log/nginx/access.log;
+
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 65;
+
+    gzip on;
+    gzip_types application/vnd.apple.mpegurl application/x-mpegurl;
+
+    server {
+        listen 8080;
+        server_name _;
+
+        root /var/lib/nginx/hls;
+
+        # Never serve anything outside the HLS root — a traversal attempt
+        # resolves to a path that does not exist and 404s.
+        location / {
+            add_header Access-Control-Allow-Origin "*" always;
+            add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Origin, Range, Content-Type, Accept" always;
+            add_header Cache-Control "no-store" always;
+
+            types {
+                # One entry per extension — nginx warns on duplicates.
+                # vnd.apple.mpegurl is what Safari native HLS expects.
+                application/vnd.apple.mpegurl m3u8;
+                video/mp2t ts;
+            }
+
+            if ($request_method = OPTIONS) {
+                return 204;
+            }
+
+            autoindex off;
+            try_files $uri =404;
+        }
+
+        # Liveness for the container healthcheck: proves the HTTP side is up.
+        location = /healthz {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+    }
+}

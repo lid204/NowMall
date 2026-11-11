@@ -1,7 +1,9 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createLiveSocket, type LiveSocket } from '../lib/live-socket';
+import type { Product } from '../lib/api';
 
 export interface LiveComment {
   id: string;
@@ -19,7 +21,14 @@ export interface UseLivestreamState {
   error: string | null;
   viewerCount: number | null;
   likeCount: number | null;
+  /** Legacy singular pin (first of the pinned set) — kept for old consumers. */
   pinnedProductId: string | null;
+  /** Full product snapshot from the latest live:product-pinned broadcast. */
+  pinnedProduct: Product | null;
+  /** Multi-pin: ordered pinned product ids (server truth on join/pin/unpin). */
+  pinnedProductIds: string[];
+  /** Multi-pin: product snapshots keyed by id, from pin broadcasts. */
+  pinnedProducts: Record<string, Product>;
   comments: LiveComment[];
   join(livestreamId: string): void;
   leave(livestreamId: string): void;
@@ -28,51 +37,159 @@ export interface UseLivestreamState {
   like(livestreamId: string): void;
   unlike(livestreamId: string): void;
   pinProduct(livestreamId: string, productId: string): void;
-  unpinProduct(livestreamId: string): void;
+  /** With productId unpins one product; without it clears the room (legacy). */
+  unpinProduct(livestreamId: string, productId?: string): void;
 }
 
-/**
- * Phase 9 — lifecycle: connect → join → listeners → leave → disconnect.
- * Reconnect automatically re-joins the last room. Consumers only handle state.
- */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object';
+}
+
+function isLiveComment(value: unknown): value is LiveComment {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === 'string' &&
+    typeof value.livestreamId === 'string' &&
+    typeof value.userId === 'string' &&
+    typeof value.content === 'string' &&
+    (value.parentId === null || typeof value.parentId === 'string') &&
+    typeof value.createdAt === 'string'
+  );
+}
+
+/** Client-only Socket.IO lifecycle with reconnect room restoration. */
 export function useLivestream(activeLivestreamId: string | null): UseLivestreamState {
-  // Socket is created lazily once per mount — no setState-in-effect needed.
-  const [socket] = useState<LiveSocket>(() => createLiveSocket());
+  const [socket, setSocket] = useState<LiveSocket | null>(null);
+  const socketRef = useRef<LiveSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewerCount, setViewerCount] = useState<number | null>(null);
   const [likeCount, setLikeCount] = useState<number | null>(null);
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
+  const [pinnedProduct, setPinnedProduct] = useState<Product | null>(null);
+  const [pinnedProductIds, setPinnedProductIds] = useState<string[]>([]);
+  const [pinnedProducts, setPinnedProducts] = useState<Record<string, Product>>({});
   const [comments, setComments] = useState<LiveComment[]>([]);
-  const currentRoomRef = useRef<string | null>(null);
+  const currentRoomRef = useRef<string | null>(activeLivestreamId);
+  const enabled = activeLivestreamId != null;
+
+  const resetRoomState = useCallback(() => {
+    setViewerCount(null);
+    setLikeCount(null);
+    setPinnedProductId(null);
+    setPinnedProduct(null);
+    setPinnedProductIds([]);
+    setPinnedProducts({});
+    setComments([]);
+    setError(null);
+  }, []);
+
+  const applyJoinAck = useCallback((ack: unknown) => {
+    if (!isRecord(ack)) {
+      setError('Phản hồi realtime không hợp lệ.');
+      return;
+    }
+    setViewerCount(typeof ack.viewerCount === 'number' ? ack.viewerCount : null);
+    setLikeCount(typeof ack.likeCount === 'number' ? ack.likeCount : null);
+    // Multi-pin list first; fall back to the legacy singular field for old servers.
+    if (Array.isArray(ack.pinnedProductIds)) {
+      const ids = ack.pinnedProductIds.filter((v): v is string => typeof v === 'string');
+      setPinnedProductIds(ids);
+      setPinnedProductId(ids[0] ?? null);
+    } else {
+      const legacy = typeof ack.pinnedProductId === 'string' ? ack.pinnedProductId : null;
+      setPinnedProductId(legacy);
+      setPinnedProductIds(legacy != null ? [legacy] : []);
+    }
+  }, []);
 
   useEffect(() => {
-    const liveSocket = socket;
+    if (!enabled) {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      setSocket(null);
+      setConnected(false);
+      return;
+    }
 
+    const liveSocket = createLiveSocket();
+    socketRef.current = liveSocket;
+    setSocket(liveSocket);
+
+    const payloadMatchesRoom = (payload: unknown): payload is Record<string, unknown> => {
+      if (!isRecord(payload)) return false;
+      return typeof payload.livestreamId !== 'string' || payload.livestreamId === currentRoomRef.current;
+    };
     const onConnect = () => {
       setConnected(true);
       setError(null);
-      if (currentRoomRef.current != null) {
-        liveSocket.emit('live:join', { livestreamId: currentRoomRef.current });
-      } else if (activeLivestreamId != null) {
-        liveSocket.emit('live:join', { livestreamId: activeLivestreamId });
-        currentRoomRef.current = activeLivestreamId;
-      }
+      const roomId = currentRoomRef.current;
+      if (roomId != null) liveSocket.emit('live:join', { livestreamId: roomId }, applyJoinAck);
     };
     const onDisconnect = () => setConnected(false);
-    const onViewerCount = (p: { viewerCount: number | null }) =>
-      setViewerCount((p as { viewerCount: number }).viewerCount);
-    const onLikeUpdate = (p: { likeCount: number | null }) =>
-      setLikeCount((p as { likeCount: number | null }).likeCount);
-    const onCommentNew = (p: LiveComment) => setComments((prev) => [...prev, p]);
-    const onPinned = (p: { productId: string | null }) =>
-      setPinnedProductId((p as { productId: string | null }).productId ?? null);
-    const onUnpinned = () => setPinnedProductId(null);
-    const onError = (p: { message?: string; code?: string }) =>
-      setError((p as { message: string }).message ?? String(p));
+    const onConnectError = (err: Error) => {
+      setConnected(false);
+      setError(err.message || 'Không thể kết nối realtime.');
+    };
+    const onViewerCount = (payload: unknown) => {
+      if (payloadMatchesRoom(payload) && typeof payload.viewerCount === 'number') {
+        setViewerCount(payload.viewerCount);
+      }
+    };
+    const onLikeUpdate = (payload: unknown) => {
+      if (payloadMatchesRoom(payload) && typeof payload.likeCount === 'number') {
+        setLikeCount(payload.likeCount);
+      }
+    };
+    const onCommentNew = (payload: unknown) => {
+      if (isLiveComment(payload) && payload.livestreamId === currentRoomRef.current) {
+        setComments((prev) => [...prev, payload]);
+      }
+    };
+    const onPinned = (payload: unknown) => {
+      if (!payloadMatchesRoom(payload)) return;
+      const productId = typeof payload.productId === 'string' ? payload.productId : null;
+      const product = isRecord(payload.product) ? (payload.product as unknown as Product) : null;
+      const serverIds = Array.isArray(payload.pinnedProductIds)
+        ? payload.pinnedProductIds.filter((v): v is string => typeof v === 'string')
+        : null;
+      setPinnedProductIds((prev) => serverIds ?? (productId != null && !prev.includes(productId) ? [...prev, productId] : prev));
+      setPinnedProductId((serverIds?.[0] ?? null) || productId);
+      setPinnedProduct(product);
+      if (productId != null && product != null) {
+        setPinnedProducts((prev) => ({ ...prev, [productId]: product }));
+      }
+    };
+    const onUnpinned = (payload: unknown) => {
+      if (!payloadMatchesRoom(payload)) return;
+      const productId = typeof payload.productId === 'string' ? payload.productId : null;
+      const serverIds = Array.isArray(payload.pinnedProductIds)
+        ? payload.pinnedProductIds.filter((v): v is string => typeof v === 'string')
+        : null;
+      setPinnedProductIds((prev) => {
+        const next = serverIds ?? (productId != null ? prev.filter((id) => id !== productId) : []);
+        setPinnedProductId(next[0] ?? null);
+        return next;
+      });
+      if (productId == null) {
+        setPinnedProduct(null);
+        setPinnedProducts({});
+      } else {
+        setPinnedProduct((prev) => (prev?.id === productId ? null : prev));
+        setPinnedProducts((prev) => {
+          const next = { ...prev };
+          delete next[productId];
+          return next;
+        });
+      }
+    };
+    const onError = (payload: unknown) => {
+      setError(isRecord(payload) && typeof payload.message === 'string' ? payload.message : 'Lỗi realtime.');
+    };
 
     liveSocket.on('connect', onConnect);
     liveSocket.on('disconnect', onDisconnect);
+    liveSocket.on('connect_error', onConnectError);
     liveSocket.on('live:viewer-count', onViewerCount);
     liveSocket.on('live:like-update', onLikeUpdate);
     liveSocket.on('live:comment-new', onCommentNew);
@@ -84,6 +201,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     return () => {
       liveSocket.off('connect', onConnect);
       liveSocket.off('disconnect', onDisconnect);
+      liveSocket.off('connect_error', onConnectError);
       liveSocket.off('live:viewer-count', onViewerCount);
       liveSocket.off('live:like-update', onLikeUpdate);
       liveSocket.off('live:comment-new', onCommentNew);
@@ -91,70 +209,52 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
       liveSocket.off('live:product-unpinned', onUnpinned);
       liveSocket.off('live:error', onError);
       liveSocket.disconnect();
-      liveSocket.removeAllListeners();
+      if (socketRef.current === liveSocket) socketRef.current = null;
     };
-    // Reconnect re-join is driven by the liveSocket singleton; active prop is
-    // initial only — later joins go through `join()`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, []);
+  }, [enabled, applyJoinAck]);
 
   useEffect(() => {
-    if (activeLivestreamId != null && socket?.connected) {
-      if (currentRoomRef.current != null && currentRoomRef.current !== activeLivestreamId) {
-        socket.emit('live:leave', { livestreamId: currentRoomRef.current });
-      }
-      socket.emit('live:join', { livestreamId: activeLivestreamId });
-      currentRoomRef.current = activeLivestreamId;
+    const previous = currentRoomRef.current;
+    if (previous === activeLivestreamId) return;
+    const liveSocket = socketRef.current;
+    if (previous != null && liveSocket?.connected) {
+      liveSocket.emit('live:leave', { livestreamId: previous });
     }
-  }, [activeLivestreamId, socket]);
+    currentRoomRef.current = activeLivestreamId;
+    resetRoomState();
+    if (activeLivestreamId != null && liveSocket?.connected) {
+      liveSocket.emit('live:join', { livestreamId: activeLivestreamId }, applyJoinAck);
+    }
+  }, [activeLivestreamId, applyJoinAck, resetRoomState]);
 
-  const join = useCallback(
-    (livestreamId: string) => {
-      currentRoomRef.current = livestreamId;
-      if (socket == null) return;
-      socket.emit('live:join', { livestreamId });
-    },
-    [socket],
-  );
+  const join = useCallback((livestreamId: string) => {
+    if (currentRoomRef.current !== livestreamId) resetRoomState();
+    currentRoomRef.current = livestreamId;
+    socketRef.current?.emit('live:join', { livestreamId }, applyJoinAck);
+  }, [applyJoinAck, resetRoomState]);
 
-  const leave = useCallback(
-    (livestreamId: string) => {
-      if (currentRoomRef.current === livestreamId) {
-        currentRoomRef.current = null;
-      }
-      socket?.emit('live:leave', { livestreamId });
-    },
-    [socket],
-  );
+  const leave = useCallback((livestreamId: string) => {
+    if (currentRoomRef.current === livestreamId) currentRoomRef.current = null;
+    socketRef.current?.emit('live:leave', { livestreamId });
+  }, []);
 
-  const sendComment = useCallback(
-    (livestreamId: string, content: string) => {
-      socket?.emit('live:comment', { livestreamId, content });
-    },
-    [socket],
-  );
-
-  const sendReply = useCallback(
-    (livestreamId: string, content: string, parentId: string) => {
-      socket?.emit('live:reply', { livestreamId, content, parentId });
-    },
-    [socket],
-  );
-
-  const like = useCallback((livestreamId: string) => socket?.emit('live:like', { livestreamId }), [socket]);
-  const unlike = useCallback(
-    (livestreamId: string) => socket?.emit('live:unlike', { livestreamId }),
-    [socket],
-  );
-  const pinProduct = useCallback(
-    (livestreamId: string, productId: string) =>
-      socket?.emit('live:pin-product', { livestreamId, productId }),
-    [socket],
-  );
-  const unpinProduct = useCallback(
-    (livestreamId: string) => socket?.emit('live:unpin-product', { livestreamId }),
-    [socket],
-  );
+  const sendComment = useCallback((livestreamId: string, content: string) => {
+    socketRef.current?.emit('live:comment', { livestreamId, content });
+  }, []);
+  const sendReply = useCallback((livestreamId: string, content: string, parentId: string) => {
+    socketRef.current?.emit('live:reply', { livestreamId, content, parentId });
+  }, []);
+  const like = useCallback((livestreamId: string) => socketRef.current?.emit('live:like', { livestreamId }), []);
+  const unlike = useCallback((livestreamId: string) => socketRef.current?.emit('live:unlike', { livestreamId }), []);
+  const pinProduct = useCallback((livestreamId: string, productId: string) => {
+    socketRef.current?.emit('live:pin-product', { livestreamId, productId });
+  }, []);
+  const unpinProduct = useCallback((livestreamId: string, productId?: string) => {
+    socketRef.current?.emit(
+      'live:unpin-product',
+      productId != null ? { livestreamId, productId } : { livestreamId },
+    );
+  }, []);
 
   return {
     socket,
@@ -163,6 +263,9 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     viewerCount,
     likeCount,
     pinnedProductId,
+    pinnedProduct,
+    pinnedProductIds,
+    pinnedProducts,
     comments,
     join,
     leave,

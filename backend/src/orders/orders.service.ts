@@ -9,6 +9,8 @@ import type { OrderStatus } from '@prisma/client';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { serializeDecimal } from '../common/serializers.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { WalletsService } from '../wallets/wallets.service.js';
+import type { AddressSnapshot } from '../addresses/addresses.service.js';
 import { FinanceService } from '../finance/finance.service.js';
 import { FeeService } from '../finance/fee.service.js';
 import { ShippingService } from '../shipping/shipping.service.js';
@@ -19,7 +21,9 @@ const VALID_TRANSITIONS: Record<string, OrderStatus[]> = {
   PACKED:    ['SHIPPING'],
   SHIPPING:  ['ARRIVED'],
   ARRIVED:   ['DELIVERED'],
-  DELIVERED: [],
+  // Escrow release point: the only way out of DELIVERED is completion.
+  DELIVERED: ['COMPLETED'],
+  COMPLETED: [],
   CANCELLED: [],
 };
 
@@ -31,6 +35,16 @@ function requireValidTransition(from: OrderStatus | null, to: OrderStatus): void
   if (!allowed.includes(to)) {
     throw new BadRequestException(`Invalid status transition: ${from ?? 'null'} → ${to}`);
   }
+}
+
+function parseEstimatedDelivery(value?: string | Date | null): Date | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new BadRequestException('estimatedDelivery must be a valid date');
+  }
+  return date;
 }
 
 // ── Types ─────────────────────────────────────────────────────────────
@@ -68,6 +82,16 @@ type PaymentSnapshot = {
   distanceKm?: number | null;
   freeship?: boolean;
   promotionCode?: string | null;
+  // Immutable address captured at payment creation time. The order never
+  // re-reads the live address book, so later address edits cannot change a
+  // placed order.
+  shippingAddress?: AddressSnapshot | null;
+};
+
+type OrderTracking = {
+  carrierName?: string;
+  trackingCode?: string;
+  estimatedDelivery?: Date | null;
 };
 
 type SerializedOrder = {
@@ -81,6 +105,9 @@ type SerializedOrder = {
   subtotal: string;
   totalAmount: string;
   shippingAddressSnapshot: unknown;
+  carrierName: string | null;
+  trackingCode: string | null;
+  estimatedDelivery: Date | null;
   productAmount: string | null;
   sellerDiscountAmount: string | null;
   adminDiscountAmount: string | null;
@@ -144,6 +171,9 @@ function serializeOrder(o: OrderRow | OrderWithRelations): SerializedOrder {
     subtotal: serializeDecimal(o.subtotal),
     totalAmount: serializeDecimal(o.totalAmount),
     shippingAddressSnapshot: o.shippingAddressSnapshot,
+    carrierName: o.carrierName ?? null,
+    trackingCode: o.trackingCode ?? null,
+    estimatedDelivery: o.estimatedDelivery ?? null,
     productAmount: safeDecimal((o as Record<string, unknown>).productAmount),
     sellerDiscountAmount: safeDecimal((o as Record<string, unknown>).sellerDiscountAmount),
     adminDiscountAmount: safeDecimal((o as Record<string, unknown>).adminDiscountAmount),
@@ -182,11 +212,24 @@ export class OrdersService {
     private readonly financeService: FinanceService,
     private readonly feeService: FeeService,
     private readonly shippingService: ShippingService,
+    private readonly walletsService: WalletsService,
   ) {}
 
   // ── Public API: create orders from a successful payment ────────────
-  async createOrdersFromPayment(paymentId: string): Promise<SerializedOrder[]> {
-    const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
+  /**
+   * Phase F5 — splits a SUCCESS payment into per-shop orders.
+   * `outerClient` lets the caller run everything inside ITS transaction
+   * (VNPAY callback: Payment SUCCESS + orders + finance + inventory + cart
+   * clear commit or roll back together). Without it, this method opens its
+   * own interactive transaction — same atomicity, standalone entrypoint.
+   */
+  async createOrdersFromPayment(
+    paymentId: string,
+    outerClient?: Prisma.TransactionClient,
+  ): Promise<SerializedOrder[]> {
+    const db: Prisma.TransactionClient =
+      outerClient ?? (this.prisma as unknown as Prisma.TransactionClient);
+    const payment = await db.payment.findUnique({ where: { id: paymentId } });
     if (payment == null) throw new NotFoundException('Payment not found');
     if (payment.status !== 'SUCCESS') {
       throw new BadRequestException('Cannot create orders for non-SUCCESS payment');
@@ -226,10 +269,9 @@ export class OrdersService {
     const feeRate = this.feeService.feeRate();
 
     // Idempotent: if orders already exist for this payment, ensure finance completeness and return them.
-    const existingOrders = await this.prisma.order.findMany({ where: { paymentId } });
+    const existingOrders = await db.order.findMany({ where: { paymentId } });
     if (existingOrders.length > 0) {
-      const txClient = this.prisma as unknown as PrismaClient;
-      await txClient.$transaction(async (client) => {
+      const ensureFinance = async (client: Prisma.TransactionClient) => {
         for (const o of existingOrders) {
           const group = shopGroups.get(o.shopId);
           if (group == null) continue;
@@ -251,13 +293,41 @@ export class OrdersService {
             client,
           );
         }
-      });
+      };
+      // Credit the seller wallet for orders that exist but were never credited
+      // (repair path). Idempotent: the wallet credit is claimed on the order's
+      // SELLER_SETTLEMENT ledger row.
+      const creditExisting = async (client: Prisma.TransactionClient) => {
+        for (const o of existingOrders) {
+          const settlement = await client.sellerSettlement.findUnique({
+            where: { orderId: o.id },
+            select: { sellerAmount: true },
+          });
+          if (settlement == null || !settlement.sellerAmount.gt(0)) continue;
+          await this.walletsService.creditOrderSettlement(
+            paymentId,
+            o.id,
+            o.shopId,
+            settlement.sellerAmount,
+            client,
+          );
+        }
+      };
+
+      if (outerClient != null) {
+        await ensureFinance(outerClient);
+        await creditExisting(outerClient);
+      } else {
+        await (this.prisma as unknown as PrismaClient).$transaction(async (tx) => {
+          await ensureFinance(tx);
+          await creditExisting(tx);
+        });
+      }
       return existingOrders.map(serializeOrder);
     }
 
     // Atomic: create orders + finance + deduct inventory + clear cart
-    const tx = this.prisma as unknown as PrismaClient;
-    const createdOrders = await tx.$transaction(async (client) => {
+    const createAll = async (client: Prisma.TransactionClient): Promise<SerializedOrder[]> => {
       const orders: SerializedOrder[] = [];
 
       for (const [shopId, group] of shopGroups) {
@@ -285,7 +355,12 @@ export class OrdersService {
             status: 'PREPARING',
             subtotal: shopProductAmount,
             totalAmount: shopCustomerPaid,
-            shippingAddressSnapshot: Prisma.JsonNull,
+            // Immutable snapshot captured at payment time. The live address
+            // book is never read again for this order.
+            shippingAddressSnapshot:
+              snapshot.shippingAddress != null
+                ? (snapshot.shippingAddress as unknown as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
             // Phase 7 finance snapshot
             productAmount: shopProductAmount,
             sellerDiscountAmount: shopSellerDiscount,
@@ -338,7 +413,7 @@ export class OrdersService {
         }
 
         // Phase 7: Seller settlement record
-        await client.sellerSettlement.create({
+        const settlement = await client.sellerSettlement.create({
           data: {
             id: this.newId(),
             shopId,
@@ -368,34 +443,56 @@ export class OrdersService {
           client,
         );
 
+        // Credit the seller's net amount inside this same payment transaction.
+        // The amount comes from the settlement row just written, so the wallet
+        // always matches the immutable financial snapshot. A repeated
+        // return/IPN is a no-op because the credit helper claims the unique
+        // SELLER_SETTLEMENT ledger row before mutating the wallet.
+        await this.walletsService.creditOrderSettlement(
+          paymentId,
+          orderId,
+          shopId,
+          settlement.sellerAmount,
+          client,
+        );
+
         orders.push(serializeOrder(order));
       }
 
-      // Deduct inventory for all items
+      // Deduct inventory for all items. Conditional decrement is atomic: under
+      // concurrent checkouts the row lock re-evaluates `quantity >= n` on the
+      // committed value, so stock can never go negative (read-then-check could).
       for (const item of snapshot.items) {
-        const inventory = await client.inventory.findUnique({ where: { productId: item.productId } });
-        if (inventory == null) {
-          throw new ConflictException(`Inventory not found for product ${item.productId}`);
-        }
-        if (inventory.quantity < item.quantity) {
-          throw new ConflictException(`Insufficient inventory for product ${item.productId}`);
-        }
-        await client.inventory.update({
-          where: { productId: item.productId },
+        const deducted = await client.inventory.updateMany({
+          where: { productId: item.productId, quantity: { gte: item.quantity } },
           data: { quantity: { decrement: item.quantity } },
         });
+        if (deducted.count === 0) {
+          throw new ConflictException(`Insufficient inventory for product ${item.productId}`);
+        }
       }
 
-      // Clear cart
+      // Clear only cart rows included in this payment snapshot. A partial
+      // checkout must preserve the user's unselected products. Snapshots
+      // without item ids (defensive fallback) clear the whole cart as before.
+      const checkedOutCartItemIds = snapshot.shops.flatMap((shop) => shop.itemIds ?? []);
       const cart = await client.cart.findUnique({ where: { userId: payment.userId } });
       if (cart != null) {
-        await client.cartItem.deleteMany({ where: { cartId: cart.id } });
+        if (checkedOutCartItemIds.length > 0) {
+          await client.cartItem.deleteMany({
+            where: { cartId: cart.id, id: { in: checkedOutCartItemIds } },
+          });
+        } else {
+          await client.cartItem.deleteMany({ where: { cartId: cart.id } });
+        }
       }
 
       return orders;
-    });
+    };
 
-    return createdOrders;
+    return outerClient != null
+      ? createAll(outerClient)
+      : (this.prisma as unknown as PrismaClient).$transaction(createAll);
   }
 
   // ── User endpoints ─────────────────────────────────────────────────
@@ -433,6 +530,105 @@ export class OrdersService {
     if (order.userId !== userId) throw new NotFoundException('Order not found');
     requireValidTransition(order.status, 'CANCELLED');
     await this.updateOrderStatus(orderId, 'CANCELLED', userId);
+    return this.loadOrderAndSerialize(orderId);
+  }
+
+  /** Buyer confirms receipt: DELIVERED → COMPLETED (releases escrow). */
+  async completeMyOrder(userId: string, orderId: string): Promise<SerializedOrder> {
+    const order = await this.loadOrderWithRelations(orderId);
+    if (order.userId !== userId) throw new NotFoundException('Order not found');
+    requireValidTransition(order.status, 'COMPLETED');
+    await this.completeOrder(orderId, userId);
+    return this.loadOrderAndSerialize(orderId);
+  }
+
+  /**
+   * Complete an order (DELIVERED → COMPLETED) and release its escrowed seller
+   * funds from `holdBalance` into the withdrawable `balance`.
+   *
+   * Concurrency: everything happens in ONE transaction that first takes a
+   * `SELECT ... FOR UPDATE` lock on the order row. That row lock is the
+   * serialization point between the three flows that touch the same money —
+   * this completion, a buyer creating a return, and a refund executing — so
+   * none of them can interleave and double-move funds.
+   *
+   * Legacy orders (credited to `balance` before escrow existed) are detected
+   * via the settlement ledger marker and complete without touching the wallet.
+   */
+  async completeOrder(orderId: string, changedByUserId: string): Promise<SerializedOrder> {
+    const txHost = this.prisma as unknown as PrismaClient;
+    await txHost.$transaction(async (tx) => {
+      // Row lock first: blocks concurrent return creation / refund execution
+      // on this order until this transaction commits or rolls back.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { id: true, status: true, deliveredAt: true, updatedAt: true, paymentId: true, shopId: true },
+      });
+      if (order == null) throw new NotFoundException('Order not found');
+      if (order.status !== 'DELIVERED') {
+        throw new ConflictException('Only DELIVERED orders can be completed');
+      }
+
+      // A return still in flight blocks completion — the buyer may get a
+      // refund instead, and completing now would release funds twice.
+      const blockingReturns = await tx.return.count({
+        where: { orderId, status: { in: ['REQUESTED', 'APPROVED', 'RETURNING'] } },
+      });
+      if (blockingReturns > 0) {
+        throw new ConflictException('Order has an active return request — completion blocked');
+      }
+
+      // Compare-and-set on the status: two concurrent completions cannot both
+      // pass, the loser updates 0 rows and the transaction rolls back.
+      const changed = await tx.order.updateMany({
+        where: { id: orderId, status: 'DELIVERED' },
+        data: {
+          status: 'COMPLETED',
+          completedAt: new Date(),
+          // Legacy rows delivered before this field existed: approximate the
+          // delivery time with the row's last update (the DELIVERED write).
+          ...(order.deliveredAt == null ? { deliveredAt: order.updatedAt } : {}),
+        },
+      });
+      if (changed.count !== 1) {
+        throw new ConflictException('Order status changed concurrently — retry');
+      }
+
+      // Release escrow: hold → balance for the seller's net amount minus any
+      // hold debits already consumed by executed refunds. Legacy orders
+      // (WALLET_CREDIT marker / never credited) release 0.
+      const settlement = await tx.sellerSettlement.findUnique({
+        where: { orderId },
+        select: { sellerAmount: true },
+      });
+      if (settlement != null && settlement.sellerAmount.gt(0)) {
+        await this.walletsService.releaseOrderHold(
+          order.paymentId,
+          orderId,
+          order.shopId,
+          settlement.sellerAmount,
+          tx,
+        );
+        // Settlement is settled by completion — the admin "settle" action on a
+        // READY row stays available for orders completed before this change.
+        await tx.sellerSettlement.updateMany({
+          where: { orderId, status: { in: ['PENDING', 'READY'] } },
+          data: { status: 'SETTLED' },
+        });
+      }
+
+      await tx.orderStatusHistory.create({
+        data: {
+          id: this.newId(),
+          orderId,
+          fromStatus: 'DELIVERED',
+          toStatus: 'COMPLETED',
+          changedByUserId,
+        },
+      });
+    });
     return this.loadOrderAndSerialize(orderId);
   }
 
@@ -479,13 +675,20 @@ export class OrdersService {
     shopId: string,
     orderId: string,
     toStatus: OrderStatus,
+    tracking?: { carrierName?: string; trackingCode?: string; estimatedDelivery?: string | Date | null },
   ): Promise<SerializedOrder> {
     const order = await this.loadOrderWithRelations(orderId);
     if (order.shopId !== shopId) {
       throw new ForbiddenException('Order does not belong to your shop');
     }
     requireValidTransition(order.status, toStatus);
-    await this.updateOrderStatus(orderId, toStatus, sellerId);
+
+    // Moving an order to SHIPPING requires carrier + tracking info so the
+    // buyer can follow the shipment. It is validated in the service as well,
+    // not only in the DTO, so any caller of the service gets the same rule.
+    const normalized = this.normalizeTracking(toStatus, tracking);
+
+    await this.updateOrderStatus(orderId, toStatus, sellerId, normalized);
 
     // Phase 7: When DELIVERED, update settlement status to READY
     if (toStatus === 'DELIVERED') {
@@ -495,6 +698,82 @@ export class OrdersService {
       });
     }
 
+    return this.loadOrderAndSerialize(orderId);
+  }
+
+  /** Normalize/validate shipping tracking for a status transition. */
+  private normalizeTracking(
+    toStatus: OrderStatus,
+    tracking?: { carrierName?: string; trackingCode?: string; estimatedDelivery?: string | Date | null },
+  ): OrderTracking | undefined {
+    const carrierName = tracking?.carrierName?.trim();
+    const trackingCode = tracking?.trackingCode?.trim();
+    const hasEstimated = tracking?.estimatedDelivery !== undefined;
+
+    // A shipment without a carrier reference would strand the buyer. Every
+    // entry into SHIPPING must carry both the carrier and its tracking code.
+    if (toStatus === 'SHIPPING') {
+      if (carrierName == null || carrierName.length === 0 || trackingCode == null || trackingCode.length === 0) {
+        throw new BadRequestException('carrierName and trackingCode are required when shipping an order');
+      }
+    }
+
+    // Partial tracking data is rejected: half a shipment reference is worse
+    // than none, because the buyer would see a carrier without a tracking code.
+    if ((carrierName != null) !== (trackingCode != null)) {
+      throw new BadRequestException('carrierName and trackingCode must be provided together');
+    }
+    if (carrierName == null && trackingCode == null && hasEstimated) {
+      throw new BadRequestException(
+        'carrierName and trackingCode are required when setting estimatedDelivery',
+      );
+    }
+    if (carrierName == null && trackingCode == null) return undefined;
+
+    return {
+      carrierName,
+      trackingCode,
+      estimatedDelivery: parseEstimatedDelivery(tracking?.estimatedDelivery),
+    };
+  }
+
+  /** Seller sets/updates the carrier tracking of a SHIPPING order. */
+  async updateSellerOrderTracking(
+    sellerId: string,
+    shopId: string,
+    orderId: string,
+    dto: { carrierName: string; trackingCode: string; estimatedDelivery?: string | Date | null },
+  ): Promise<SerializedOrder> {
+    const order = await this.loadOrderWithRelations(orderId);
+    if (order.shopId !== shopId) {
+      throw new ForbiddenException('Order does not belong to your shop');
+    }
+    const TRACKABLE: OrderStatus[] = ['SHIPPING', 'ARRIVED', 'DELIVERED'];
+    if (!TRACKABLE.includes(order.status)) {
+      throw new ConflictException(
+        'Tracking can only be updated after the order has been shipped',
+      );
+    }
+    const carrierName = dto.carrierName?.trim();
+    const trackingCode = dto.trackingCode?.trim();
+    if (carrierName == null || carrierName.length === 0) {
+      throw new BadRequestException('carrierName is required');
+    }
+    if (trackingCode == null || trackingCode.length === 0) {
+      throw new BadRequestException('trackingCode is required');
+    }
+
+    const updated = await this.prisma.order.updateMany({
+      where: { id: orderId, shopId, status: { in: TRACKABLE } },
+      data: {
+        carrierName,
+        trackingCode,
+        estimatedDelivery: parseEstimatedDelivery(dto.estimatedDelivery),
+      },
+    });
+    if (updated.count !== 1) {
+      throw new ConflictException('Order is no longer SHIPPING — refresh and retry');
+    }
     return this.loadOrderAndSerialize(orderId);
   }
 
@@ -551,20 +830,54 @@ export class OrdersService {
     return serializeOrder(order);
   }
 
-  private async updateOrderStatus(orderId: string, toStatus: OrderStatus, changedByUserId: string): Promise<void> {
-    const current = await this.prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
-    await this.prisma.$transaction([
-      this.prisma.order.update({ where: { id: orderId }, data: { status: toStatus } }),
-      this.prisma.orderStatusHistory.create({
+  /**
+   * Status transition with compare-and-set.
+   *
+   * The update is conditional on the status observed before the transaction,
+   * so two concurrent transitions cannot both succeed: the loser updates 0
+   * rows and the whole transaction rolls back instead of writing a second,
+   * contradictory status history row.
+   */
+  private async updateOrderStatus(
+    orderId: string,
+    toStatus: OrderStatus,
+    changedByUserId: string,
+    tracking?: OrderTracking,
+  ): Promise<void> {
+    const txHost = this.prisma as unknown as PrismaClient;
+    await txHost.$transaction(async (tx) => {
+      const current = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+      if (current == null) throw new NotFoundException('Order not found');
+      const fromStatus = current.status;
+
+      const changed = await tx.order.updateMany({
+        where: { id: orderId, status: fromStatus },
+        data: {
+          status: toStatus,
+          // Delivery timestamp is stamped exactly once, at the DELIVERED
+          // transition — the auto-complete deadline is computed from it.
+          ...(toStatus === 'DELIVERED' ? { deliveredAt: new Date() } : {}),
+          ...(tracking?.carrierName !== undefined ? { carrierName: tracking.carrierName } : {}),
+          ...(tracking?.trackingCode !== undefined ? { trackingCode: tracking.trackingCode } : {}),
+          ...(tracking?.estimatedDelivery !== undefined
+            ? { estimatedDelivery: tracking.estimatedDelivery }
+            : {}),
+        },
+      });
+      if (changed.count !== 1) {
+        throw new ConflictException('Order status changed concurrently — retry');
+      }
+
+      await tx.orderStatusHistory.create({
         data: {
           id: this.newId(),
           orderId,
-          fromStatus: current?.status ?? null,
+          fromStatus,
           toStatus,
           changedByUserId,
         },
-      }),
-    ]);
+      });
+    });
   }
 
   private newId(): string {

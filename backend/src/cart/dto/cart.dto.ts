@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsArray, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class AddCartItemDto {
   @IsString()
@@ -19,9 +19,16 @@ export class UpdateCartItemDto {
 
 export class PrepareCheckoutDto {
   @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
   itemIds?: string[];
 
   @IsOptional()
   @IsString()
   promotionCode?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  addressId?: string;
 }

@@ -42,9 +42,15 @@ function makeReturnPrisma() {
     returnStatusHistory: { create: vi.fn() },
     refund: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     financialTransaction: { create: vi.fn() },
-    inventory: { findUnique: vi.fn(), update: vi.fn() },
+    sellerSettlement: { findUnique: vi.fn() },
+    inventory: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    $queryRaw: vi.fn().mockResolvedValue([]),
     $transaction: vi.fn(),
   };
+}
+
+function makeWallets() {
+  return { debitOrderHold: vi.fn().mockResolvedValue(new Prisma.Decimal('180000')) };
 }
 
 describe('RefundsService (admin list/detail)', () => {
@@ -85,6 +91,7 @@ describe('RefundsService (admin list/detail)', () => {
 
 describe('completeReturn → Refund creation (order-level, idempotent)', () => {
   let prisma: ReturnType<typeof makeReturnPrisma>;
+  let wallets: ReturnType<typeof makeWallets>;
   let returnsService: ReturnsService;
 
   const makeReturnRow = (status: string) => ({
@@ -106,8 +113,11 @@ describe('completeReturn → Refund creation (order-level, idempotent)', () => {
 
   beforeEach(() => {
     prisma = makeReturnPrisma();
-    returnsService = new ReturnsService(prisma as never);
+    wallets = makeWallets();
+    returnsService = new ReturnsService(prisma as never, wallets as never);
     vi.clearAllMocks();
+    prisma.$queryRaw.mockResolvedValue([]);
+    wallets.debitOrderHold.mockResolvedValue(new Prisma.Decimal('180000'));
   });
 
   // N: createRefund computes order-level amount = Σ(ReturnItem.qty × OrderItem.unitPrice)
@@ -159,13 +169,21 @@ describe('completeReturn → Refund creation (order-level, idempotent)', () => {
     prisma.refund.findUnique.mockResolvedValue(null); // no existing
 
     const tx = {
-      refund: { create: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) },
+      $queryRaw: prisma.$queryRaw,
+      refund: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) },
       financialTransaction: { create: vi.fn().mockResolvedValue({}) },
+      sellerSettlement: {
+        findUnique: vi.fn().mockResolvedValue({
+          grossAmount: new Prisma.Decimal('200000'),
+          sellerAmount: new Prisma.Decimal('180000'),
+        }),
+      },
       inventory: {
         findUnique: vi.fn().mockResolvedValue({ productId: 'p1', quantity: 5 }),
         update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({}),
       },
-      return: { update: vi.fn().mockResolvedValue({}) },
+      return: { update: vi.fn().mockResolvedValue({}), findUnique: prisma.return.findUnique },
       returnStatusHistory: { create: vi.fn().mockResolvedValue({}) },
     };
     prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => {
@@ -182,6 +200,10 @@ describe('completeReturn → Refund creation (order-level, idempotent)', () => {
     expect(refundData.orderId).toBe('o1');
     expect(refundData.paymentId).toBe('pay1');
     expect(new Prisma.Decimal(refundData.amount).toString()).toBe('200000');
+    // Full return of the only line → the seller's escrow hold is debited by
+    // the proportional seller net share (180000/200000 × 200000).
+    expect(wallets.debitOrderHold).toHaveBeenCalledTimes(1);
+    expect(new Prisma.Decimal(refundData.holdDebited).toString()).toBe('180000');
 
     // check REFUND txn created with same paymentId
     expect(tx.financialTransaction.create).toHaveBeenCalledTimes(1);
@@ -191,7 +213,7 @@ describe('completeReturn → Refund creation (order-level, idempotent)', () => {
     expect(txnData.orderId).toBe('o1');
 
     // inventory restored
-    expect(tx.inventory.update).toHaveBeenCalledTimes(1);
+    expect(tx.inventory.updateMany).toHaveBeenCalledTimes(1);
     expect(result.status).toBeDefined();
   });
 

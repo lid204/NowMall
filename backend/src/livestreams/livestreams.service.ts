@@ -64,7 +64,16 @@ export class LivestreamsService {
       where: { id },
       include: {
         shop: { select: { id: true, name: true, slug: true } },
-        products: { include: { product: { select: { id: true, name: true, slug: true } } } },
+        products: {
+          include: {
+            product: {
+              include: {
+                images: { orderBy: { sortOrder: 'asc' } },
+                inventory: true,
+              },
+            },
+          },
+        },
       },
     });
   }
@@ -255,46 +264,85 @@ export class LivestreamsService {
         where: { livestreamId_productId: { livestreamId, productId } },
       })) ??
       (await this.prisma.livestreamProduct.create({ data: { livestreamId, productId } }));
-    await this.prisma.$transaction([
-      this.prisma.livestreamProduct.updateMany({
-        where: { livestreamId, isPinned: true },
-        data: { isPinned: false, pinnedAt: null, pinnedById: null },
-      }),
-      this.prisma.livestreamProduct.update({
-        where: { id: attached.id },
-        data: { isPinned: true, pinnedAt: new Date(), pinnedById },
-      }),
-    ]);
-    await this.redis.setRoomState(livestreamId, { pinnedProductId: productId });
+    // Multi-pin: pinning ADDS to the pinned set — other pins stay pinned.
+    await this.prisma.livestreamProduct.update({
+      where: { id: attached.id },
+      data: { isPinned: true, pinnedAt: new Date(), pinnedById },
+    });
+    const pinnedIds = await this.listPinnedIds(livestreamId);
+    await this.redis.setRoomState(livestreamId, {
+      pinnedProductId: pinnedIds[0] ?? null,
+      pinnedProductIds: pinnedIds,
+    });
     return this.prisma.livestreamProduct.findUniqueOrThrow({
       where: { id: attached.id },
-      include: { product: { select: { id: true, name: true, slug: true } } },
+      include: {
+        product: {
+          include: {
+            images: { orderBy: { sortOrder: 'asc' } },
+            inventory: true,
+          },
+        },
+      },
     });
   }
 
-  async unpinProduct(livestreamId: string) {
-    await this.prisma.livestreamProduct.updateMany({
-      where: { livestreamId, isPinned: true },
-      data: { isPinned: false, pinnedAt: null, pinnedById: null },
+  /**
+   * Unpin. With a `productId` only that product is unpinned; without one the
+   * whole room's pins are cleared (legacy room-wide behaviour, kept for old
+   * clients). Returns the remaining pinned product ids.
+   */
+  async unpinProduct(livestreamId: string, productId?: string): Promise<string[]> {
+    if (productId != null) {
+      await this.prisma.livestreamProduct.updateMany({
+        where: { livestreamId, productId, isPinned: true },
+        data: { isPinned: false, pinnedAt: null, pinnedById: null },
+      });
+    } else {
+      await this.prisma.livestreamProduct.updateMany({
+        where: { livestreamId, isPinned: true },
+        data: { isPinned: false, pinnedAt: null, pinnedById: null },
+      });
+    }
+    const pinnedIds = await this.listPinnedIds(livestreamId);
+    await this.redis.setRoomState(livestreamId, {
+      pinnedProductId: pinnedIds[0] ?? null,
+      pinnedProductIds: pinnedIds,
     });
-    await this.redis.setRoomState(livestreamId, { pinnedProductId: null });
+    return pinnedIds;
+  }
+
+  /** MySQL is the source of truth for the pinned set (insertion order). */
+  async listPinnedIds(livestreamId: string): Promise<string[]> {
+    const rows = await this.prisma.livestreamProduct.findMany({
+      where: { livestreamId, isPinned: true },
+      select: { productId: true },
+      orderBy: { pinnedAt: 'asc' },
+    });
+    return rows.map((r) => r.productId);
   }
 
   /** Reconcile MySQL truth back into Redis on join (repairs stale cache). */
   async reconcileRoomCache(livestreamId: string): Promise<void> {
     try {
-      const [stream, likeCount, pinned] = await Promise.all([
+      const [stream, likeCount, pinnedRows] = await Promise.all([
         this.prisma.livestream.findUnique({ where: { id: livestreamId } }),
         this.prisma.livestreamLike.count({ where: { livestreamId } }),
-        this.prisma.livestreamProduct.findFirst({ where: { livestreamId, isPinned: true } }),
+        this.prisma.livestreamProduct.findMany({
+          where: { livestreamId, isPinned: true },
+          select: { productId: true },
+          orderBy: { pinnedAt: 'asc' },
+        }),
       ]);
       if (stream == null) {
         return;
       }
+      const pinnedIds = pinnedRows.map((r) => r.productId);
       await this.redis.setRoomState(livestreamId, {
         status: stream.status,
         likeCount,
-        pinnedProductId: pinned?.productId ?? null,
+        pinnedProductId: pinnedIds[0] ?? null,
+        pinnedProductIds: pinnedIds,
       });
       await this.redis.setLikeCount(livestreamId, likeCount);
     } catch (err) {

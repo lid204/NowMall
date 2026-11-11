@@ -19,8 +19,9 @@ import {
   useToast,
 } from "../../../components/ui";
 
-// Status của seller: REQUESTED (chờ duyệt) → APPROVED (đã nhận / chờ hàng) → xong.
-// REJECTED / CANCELLED / REFUNDING / COMPLETED chỉ đọc.
+// Status của seller: REQUESTED (chờ duyệt) → APPROVED (đã duyệt, chờ khách gửi) →
+// RETURNING (khách đã gửi, chờ shop xác nhận) → RETURNED/REFUNDED (xong).
+// REJECTED / CANCELLED / RECEIVED / REFUNDING / COMPLETED chỉ đọc (path legacy).
 type TabKey = "all" | "pending" | "processing" | "done" | "rejected";
 
 const TAB_LABELS: Record<TabKey, string> = {
@@ -37,20 +38,21 @@ const TAB_ORDER: TabKey[] = ["all", "pending", "processing", "done", "rejected"]
 const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
   all: null,
   pending: ["REQUESTED", "PENDING"],
-  processing: ["APPROVED", "RECEIVED", "REFUNDING"],
-  done: ["COMPLETED"],
+  processing: ["APPROVED", "RETURNING", "RECEIVED", "REFUNDING"],
+  done: ["COMPLETED", "RETURNED", "REFUNDED"],
   rejected: ["REJECTED", "CANCELLED"],
 };
 
 const PAGE_SIZE = 10;
 const GROUP_FETCH_LIMIT = 100;
 
-type Action = "approve" | "reject" | "received";
+type Action = "approve" | "reject" | "received" | "confirmReceived";
 
 const ACTION_LABEL: Record<Action, string> = {
   approve: "Duyệt",
   reject: "Từ chối",
   received: "Xác nhận đã nhận hàng",
+  confirmReceived: "Xác nhận đã nhận lại hàng",
 };
 
 export default function SellerReturnsPage() {
@@ -188,6 +190,12 @@ export default function SellerReturnsPage() {
                       {itemSummary(r) !== "" && (
                         <p className="mt-0.5 text-xs text-zinc-500">{itemSummary(r)}</p>
                       )}
+                      {r.status === "RETURNING" && r.returnTrackingCode != null && (
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Vận đơn trả: <span className="font-mono">{r.returnCarrierName ?? "?"}</span> ·{" "}
+                          <span className="font-mono">{r.returnTrackingCode}</span>
+                        </p>
+                      )}
                       {r.refund != null && (
                         <p className="mt-1 text-xs text-zinc-500">
                           Hoàn tiền: {r.refund.status} · {r.refund.amount} ₫
@@ -229,6 +237,16 @@ export default function SellerReturnsPage() {
                           Đã nhận hàng trả
                         </Button>
                       )}
+                      {r.status === "RETURNING" && (
+                        <Button
+                          variant="success"
+                          size="sm"
+                          loading={busyId === r.id && pendingAction?.action === "confirmReceived"}
+                          onClick={() => setPendingAction({ id: r.id, action: "confirmReceived" })}
+                        >
+                          Xác nhận đã nhận lại hàng
+                        </Button>
+                      )}
                     </div>
                   )}
                 </Card>
@@ -248,7 +266,9 @@ export default function SellerReturnsPage() {
             ? "Sau khi duyệt, khách sẽ gửi trả hàng cho shop. Tiếp tục?"
             : pendingAction?.action === "reject"
               ? "Yêu cầu trả hàng sẽ bị từ chối. Tiếp tục?"
-              : "Xác nhận đã nhận lại hàng trả — yêu cầu sẽ chuyển sang bước hoàn tiền. Tiếp tục?"
+              : pendingAction?.action === "confirmReceived"
+                ? "Xác nhận đã nhận lại hàng — hệ thống sẽ hoàn tiền cho khách và trừ số tiền tạm giữ của shop. Tiếp tục?"
+                : "Xác nhận đã nhận lại hàng trả — yêu cầu sẽ chuyển sang bước hoàn tiền. Tiếp tục?"
         }
         confirmLabel={pendingAction != null ? ACTION_LABEL[pendingAction.action] : "Xác nhận"}
         danger={pendingAction?.action === "reject"}

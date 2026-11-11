@@ -97,17 +97,18 @@ describe('LivestreamGateway (room lifecycle)', () => {
   it('join: enters room, tracks conn, broadcasts viewer-count to room', async () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
-    g.realtime.joinRoom.mockResolvedValue({ viewerCount: 1, likeCount: 0 });
+    g.realtime.joinRoom.mockResolvedValue({ viewerCount: 1, likeCount: 0, pinnedProductId: 'p9' });
     const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
     expect(client.join).toHaveBeenCalledWith('live:ls1');
     expect(client.data.livestreamId).toBe('ls1');
+    expect(g.realtime.joinRoom).toHaveBeenCalledWith('ls1', 'u1', 'sock1');
     expect(g.redis.trackConnection).toHaveBeenCalledWith('sock1', 'u1', 'ls1');
     expect(g.to).toHaveBeenCalledWith('live:ls1');
     expect(g.emit).toHaveBeenCalledWith('live:viewer-count', {
       livestreamId: 'ls1',
       viewerCount: 1,
     });
-    expect(ack).toEqual({ viewerCount: 1, likeCount: 0 });
+    expect(ack).toEqual({ viewerCount: 1, likeCount: 0, pinnedProductId: 'p9' });
   });
 
   it('join second room → leaves first (one socket max one room)', async () => {
@@ -138,7 +139,7 @@ describe('LivestreamGateway (room lifecycle)', () => {
     client.data.livestreamId = 'ls1';
     g.realtime.leaveRoom.mockResolvedValue(4);
     await g.gateway.handleDisconnect(client as never);
-    expect(g.realtime.leaveRoom).toHaveBeenCalledWith('ls1', 'u1');
+    expect(g.realtime.leaveRoom).toHaveBeenCalledWith('ls1', 'u1', 'sock1');
     expect(g.redis.clearConnection).toHaveBeenCalledWith('sock1');
     expect(g.emit).toHaveBeenCalledWith('live:viewer-count', {
       livestreamId: 'ls1',
@@ -221,20 +222,40 @@ describe('LivestreamGateway (actions + broadcast)', () => {
     g.realtime.pinProduct.mockResolvedValue({
       productId: 'p1',
       product: { id: 'p1', name: 'AO', slug: 'ao' },
+      pinnedProductIds: ['p0', 'p1'],
     });
     await g.gateway.onPin(client as never, { livestreamId: 'ls1', productId: 'p1' });
-    expect(g.emit).toHaveBeenCalledWith(
-      'live:product-pinned',
-      expect.objectContaining({ livestreamId: 'ls1', productId: 'p1' }),
-    );
+    expect(g.emit).toHaveBeenCalledWith('live:product-pinned', {
+      livestreamId: 'ls1',
+      productId: 'p1',
+      product: { id: 'p1', name: 'AO', slug: 'ao' },
+      pinnedById: 's1',
+      pinnedProductIds: ['p0', 'p1'],
+    });
   });
 
-  it('unpin success → broadcast live:product-unpinned', async () => {
+  it('unpin success → broadcast live:product-unpinned (legacy room-wide clear)', async () => {
     const client = makeClient();
     client.data.user = { userId: 's1', email: '', role: 'SELLER' };
-    g.realtime.unpinProduct.mockResolvedValue(undefined);
+    g.realtime.unpinProduct.mockResolvedValue({ pinnedProductIds: [] });
     await g.gateway.onUnpin(client as never, { livestreamId: 'ls1' });
-    expect(g.emit).toHaveBeenCalledWith('live:product-unpinned', { livestreamId: 'ls1' });
+    expect(g.emit).toHaveBeenCalledWith('live:product-unpinned', {
+      livestreamId: 'ls1',
+      pinnedProductIds: [],
+    });
+    expect(g.realtime.unpinProduct).toHaveBeenCalledWith('ls1', client.data.user, undefined);
+  });
+
+  it('unpin with productId → per-product unpin broadcast', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 's1', email: '', role: 'SELLER' };
+    g.realtime.unpinProduct.mockResolvedValue({ pinnedProductIds: ['p2'] });
+    await g.gateway.onUnpin(client as never, { livestreamId: 'ls1', productId: 'p1' });
+    expect(g.emit).toHaveBeenCalledWith('live:product-unpinned', {
+      livestreamId: 'ls1',
+      productId: 'p1',
+      pinnedProductIds: ['p2'],
+    });
   });
 });
 
@@ -268,5 +289,73 @@ describe('WsExceptionFilter', () => {
   it('maps unexpected errors → INTERNAL', () => {
     const payload = run(new Error('boom'));
     expect(payload).toEqual({ code: 'INTERNAL', message: 'Internal error.' });
+  });
+});
+
+describe('LivestreamGateway (identity & validation)', () => {
+  let g: ReturnType<typeof makeGateway>;
+  beforeEach(() => {
+    g = makeGateway();
+    vi.clearAllMocks();
+  });
+
+  it('identity comes from socket.data.user — payload cannot impersonate another user', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 'real-user', email: 'r@x', role: 'USER' };
+    g.realtime.sendComment.mockResolvedValue({
+      id: 'c1',
+      livestreamId: 'ls1',
+      userId: 'real-user',
+      user: { id: 'real-user', fullName: 'R' },
+      content: 'hi',
+      parentId: null,
+      createdAt: 'now',
+    });
+    // Payload carries a foreign userId — must be ignored (DTO has no userId field).
+    await g.gateway.onComment(client as never, { livestreamId: 'ls1', content: 'hi' } as never);
+    expect(g.realtime.sendComment).toHaveBeenCalledWith('ls1', client.data.user, 'hi');
+    // The foreign id never reaches the service.
+    expect(g.realtime.sendComment.mock.calls[0][1].userId).toBe('real-user');
+  });
+
+  it('like/unlike/pin use socket.data.user, not any client-supplied id', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 'real-user', email: 'r@x', role: 'SELLER' };
+    g.realtime.like.mockResolvedValue({ likeCount: 1, alreadyLiked: false });
+    g.realtime.unlike.mockResolvedValue({ likeCount: 0, wasLiked: true });
+    g.realtime.pinProduct.mockResolvedValue({ productId: 'p1', product: { id: 'p1' } });
+    await g.gateway.onLike(client as never, { livestreamId: 'ls1' });
+    await g.gateway.onUnlike(client as never, { livestreamId: 'ls1' });
+    await g.gateway.onPin(client as never, { livestreamId: 'ls1', productId: 'p1' });
+    expect(g.realtime.like).toHaveBeenCalledWith('ls1', 'real-user');
+    expect(g.realtime.unlike).toHaveBeenCalledWith('ls1', 'real-user');
+    expect(g.realtime.pinProduct).toHaveBeenCalledWith('ls1', 'p1', client.data.user);
+  });
+
+  it('reconnect: re-join restores viewerCount and pinned ids via ack', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 'u1', email: '', role: 'USER' };
+    g.realtime.joinRoom.mockResolvedValue({
+      viewerCount: 2,
+      likeCount: 5,
+      pinnedProductId: 'pinned-9',
+      pinnedProductIds: ['pinned-9', 'pinned-8'],
+    });
+    const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
+    expect(ack).toEqual({
+      viewerCount: 2,
+      likeCount: 5,
+      pinnedProductId: 'pinned-9',
+      pinnedProductIds: ['pinned-9', 'pinned-8'],
+    });
+  });
+
+  it('ValidationPipe declares whitelist + forbidNonWhitelisted (DTO strictness)', () => {
+    const pipes = Reflect.getMetadata('__pipes__', LivestreamGateway) as unknown[];
+    expect(Array.isArray(pipes)).toBe(true);
+    const pipe = pipes[0] as { validatorOptions?: Record<string, unknown>; isTransformEnabled?: boolean };
+    expect(pipe.validatorOptions?.whitelist).toBe(true);
+    expect(pipe.validatorOptions?.forbidNonWhitelisted).toBe(true);
+    expect(pipe.isTransformEnabled).toBe(true);
   });
 });

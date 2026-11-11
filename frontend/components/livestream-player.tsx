@@ -1,33 +1,46 @@
 "use client";
 
-// Phase 10 — Livestream video surface.
+// Phase 13 — Livestream video surface.
 //
-// Target architecture (Phase 13 delivers the infrastructure):
-//   Camera → RTMP ingest → NowMall streaming server → HLS → <video>
+// Pipeline: Camera → RTMP ingest → nginx-rtmp remux → HLS → <video>.
+// Socket.IO carries only comments/reply/like/pin/viewer-count — never video.
 //
-// Until the streaming server and HLS URL exist, this component renders an
-// explicit "chưa sẵn sàng" state. It never fakes a playing video, never
-// simulates a viewer count, and never falls back to WebRTC/LiveKit/third-party.
+// Playback prefers the browser's native HLS (Safari/iOS) and falls back to
+// hls.js on Media Source Extensions browsers (Chrome/Firefox/Edge). hls.js is
+// loaded lazily so the initial bundle stays lean; a browser whose engine says
+// it can play HLS never downloads it at all.
 //
-// Playback uses the browser's NATIVE HLS support (Safari/iOS). Browsers without
-// native HLS need hls.js, which belongs to Phase 13 — here they get an explicit
-// unsupported state rather than a silent black box.
+// No RTMP key, no internal streaming URL, no video demo data is ever surfaced
+// here — the HLS base URL is the only public address. The player never claims
+// a stream is playing only because the database status says LIVE; it proves it
+// by actually loading the manifest or by surfacing waiting/error.
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import { useEffect, useRef, useState } from "react";
 
-export type PlayerStatus = "not-configured" | "starting" | "playing" | "error" | "ended" | "unsupported";
+export type PlayerStatus =
+  | "not-configured"
+  | "starting"
+  | "waiting-stream"
+  | "playing"
+  | "error"
+  | "ended"
+  | "unsupported";
 
 const STATUS_COPY: Record<PlayerStatus, { title: string; description: string }> = {
   "not-configured": {
     title: "Chưa có nguồn phát trực tiếp",
     description:
-      "NowMall chưa bật streaming server cho phiên này. Kiến trúc dự kiến: Camera → RTMP → Streaming Server → HLS → trình phát.",
+      "NowMall chưa bật streaming server cho phiên này. Vui lòng liên hệ quản trị viên để cấu hình.",
   },
   starting: {
     title: "Đang kết nối nguồn phát…",
     description: "Đang tải manifest HLS của phiên livestream.",
+  },
+  "waiting-stream": {
+    title: "Đang chờ tín hiệu phát…",
+    description: "Livestream đã bắt đầu nhưng tín hiệu video chưa sẵn sàng. Đang thử kết nối lại…",
   },
   playing: {
     title: "",
@@ -44,14 +57,13 @@ const STATUS_COPY: Record<PlayerStatus, { title: string; description: string }> 
   unsupported: {
     title: "Trình duyệt chưa hỗ trợ HLS",
     description:
-      "Trình duyệt này không phát được HLS. Hỗ trợ MSE (hls.js) sẽ được tích hợp ở Phase Streaming Infrastructure.",
+      "Trình duyệt này không hỗ trợ phát HLS qua Media Source Extensions hoặc native HLS. Vui lòng cập nhật trình duyệt.",
   },
 };
 
 /**
  * HLS manifest URL for a livestream.
- * Returns null until a streaming server is configured — Phase 13 supplies the
- * base URL via NEXT_PUBLIC_HLS_BASE_URL; nothing is invented before that.
+ * Returns null until a public HLS base is configured via NEXT_PUBLIC_HLS_BASE_URL.
  */
 export function hlsUrlFor(livestreamId: string): string | null {
   const base = process.env.NEXT_PUBLIC_HLS_BASE_URL;
@@ -63,39 +75,225 @@ export function LivestreamPlayer({
   livestreamId,
   status,
   className,
+  onStatusChange,
 }: {
   livestreamId: string;
   /** Livestream lifecycle status from MySQL (source of truth). */
   status: "SCHEDULED" | "LIVE" | "ENDED";
   className?: string;
+  /** Studio-only: lift HLS state so the OBS badge can derive 🟡/🟢 without a new endpoint. */
+  onStatusChange?: (s: PlayerStatus) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<InstanceType<typeof import("hls.js").default> | null>(null);
+  const playbackProvenRef = useRef(false);
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>("not-configured");
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  }, [onStatusChange]);
+
+  const report = (s: PlayerStatus) => {
+    // Media/HLS callbacks run outside React's render path. A studio callback
+    // must never be able to bubble an exception into Next's route boundary.
+    try {
+      if (s === "playing") playbackProvenRef.current = true;
+      if (s === "not-configured" || s === "ended" || s === "error") {
+        playbackProvenRef.current = false;
+      }
+      setPlayerStatus(s);
+    } catch {
+      // The component may have been disposed between an async HLS event and
+      // this callback. There is no useful recovery work after unmount.
+    }
+    try {
+      onStatusChangeRef.current?.(s);
+    } catch {
+      // Parent observers are optional; player playback must remain isolated
+      // when one of them fails.
+    }
+  };
+
+  const handlePlayable = () => {
+    try {
+      report("playing");
+    } catch {
+      // Media events are best-effort UI signals and must not crash the room.
+    }
+  };
+
+  const handleWaiting = () => {
+    try {
+      // Once playback has been proven, transient buffer stalls must not put
+      // the full "connecting" overlay back over the video.
+      if (!playbackProvenRef.current) report("starting");
+    } catch {
+      // Keep a malformed/late media event outside the route error boundary.
+    }
+  };
+
+  const handleVideoError = () => {
+    try {
+      report("error");
+    } catch {
+      // The fallback overlay is preferable to a page-level crash.
+    }
+  };
 
   const hlsUrl = hlsUrlFor(livestreamId);
   const hasSource = status === "LIVE" && hlsUrl != null;
 
   useEffect(() => {
     if (status === "ENDED") {
-      setPlayerStatus("ended");
+      destroyHls();
+      report("ended");
       return undefined;
     }
     if (status === "SCHEDULED" || hlsUrl == null) {
-      setPlayerStatus("not-configured");
+      destroyHls();
+      report("not-configured");
       return undefined;
     }
+
     const video = videoRef.current;
     if (video == null) return undefined;
-    if (video.canPlayType("application/vnd.apple.mpegurl") === "") {
-      setPlayerStatus("unsupported");
-      return undefined;
+
+    let cancelled = false;
+    // Bounded retry for the "publisher just started, no segments yet" race.
+    // A permanently missing/forbidden manifest must surface as an error
+    // instead of retrying for the whole page lifetime.
+    let networkRetries = 0;
+    const MAX_NETWORK_RETRIES = 6;
+    const retryTimers: number[] = [];
+
+    function handleFatalError() {
+      if (!cancelled) report("error");
     }
-    setPlayerStatus("starting");
-    video.src = hlsUrl;
+
+    // Native HLS (Safari/iOS) — no library needed.
+    if (video.canPlayType("application/vnd.apple.mpegurl") !== "") {
+      report("starting");
+      video.src = hlsUrl;
+      const onError = () => report("error");
+      video.addEventListener("error", onError);
+      return () => {
+        cancelled = true;
+        video.removeEventListener("error", onError);
+        destroyHls();
+        video.removeAttribute("src");
+        video.load();
+      };
+    }
+
+    // Every other modern browser (Chromium/Firefox) — MS/E + hls.js.
+    // Import is lazy so the native-HLS code path never pays for the library.
+    void (async () => {
+      try {
+        if (cancelled) return;
+        const Hls = (await import("hls.js")).default;
+        if (cancelled) return;
+        if (!Hls.isSupported()) {
+          report("unsupported");
+          return;
+        }
+        if (videoRef.current == null) {
+          report("unsupported");
+          return;
+        }
+        report("starting");
+        const hls = new Hls({
+          autoStartLoad: true,
+          debug: false,
+          enableWorker: true,
+        });
+        hlsRef.current = hls;
+
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(hlsUrl));
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (cancelled) return;
+          networkRetries = 0;
+          // Playback is muted (autoplay policy) — fire it, then treat a
+          // parsed manifest as "signal present" so the overlay clears even
+          // if the browser is slow to dispatch the first `playing` event.
+          void video.play().catch(() => {});
+          report("playing");
+        });
+        hls.on(Hls.Events.FRAG_LOADED, () => {
+          if (cancelled) return;
+          report("playing");
+        });
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (cancelled) return;
+          if (!data.fatal) return;
+          const isManifestError = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+          if (isManifestError) {
+            // Manifest/segments not there yet — the publisher jumped into the
+            // livestream a moment ago. Surface the waiting state and keep
+            // retrying on the hls.js reconnect cycle, but only for a bounded
+            // number of attempts: a permanently missing or forbidden manifest
+            // (403/404, wrong HLS base) must surface as an error.
+            if (networkRetries >= MAX_NETWORK_RETRIES) {
+              handleFatalError();
+              return;
+            }
+            networkRetries += 1;
+            report("waiting-stream");
+          } else {
+            handleFatalError();
+          }
+          try {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                // Back off briefly, then try reloading the manifest. This
+                // covers the "just started, no segments yet" race.
+                const timer = window.setTimeout(() => {
+                  if (cancelled || hlsRef.current == null) return;
+                  try {
+                    hls.startLoad();
+                  } catch {}
+                }, 1200);
+                retryTimers.push(timer);
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                try {
+                  hls.recoverMediaError();
+                } catch {
+                  handleFatalError();
+                }
+                break;
+              default:
+                handleFatalError();
+                break;
+            }
+          } catch {
+            handleFatalError();
+          }
+        });
+
+        hls.attachMedia(video);
+      } catch {
+        handleFatalError();
+      }
+    })();
+
+    function destroyHls() {
+      if (hlsRef.current != null) {
+        try {
+          hlsRef.current.destroy();
+        } catch {}
+        hlsRef.current = null;
+      }
+    }
+
     return () => {
-      video.removeAttribute("src");
-      // load() flushes the pending resource so an aborted stream cannot resume.
-      video.load();
+      cancelled = true;
+      for (const timer of retryTimers) window.clearTimeout(timer);
+      retryTimers.length = 0;
+      destroyHls();
+      if (video != null) {
+        video.removeAttribute("src");
+        video.load();
+      }
     };
   }, [hlsUrl, status]);
 
@@ -128,9 +326,12 @@ export function LivestreamPlayer({
         controls
         autoPlay
         playsInline
-        onPlaying={() => setPlayerStatus("playing")}
-        onWaiting={() => setPlayerStatus("starting")}
-        onError={() => setPlayerStatus("error")}
+        muted
+        onLoadedData={handlePlayable}
+        onCanPlay={handlePlayable}
+        onPlaying={handlePlayable}
+        onWaiting={handleWaiting}
+        onError={handleVideoError}
         aria-label="Video livestream"
         className="h-full w-full"
       />

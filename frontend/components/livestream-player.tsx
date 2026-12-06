@@ -2,7 +2,9 @@
 
 // Phase 13 — Livestream video surface.
 //
-// Pipeline: Camera → RTMP ingest → nginx-rtmp remux → HLS → <video>.
+// Pipeline: Camera → OBS/RTMP ingest → nginx-rtmp remux → a real `.m3u8`
+// HLS manifest → <video>. There is deliberately no demo/mock/fallback media:
+// if OBS or the HLS origin is unavailable, the player reports that state.
 // Socket.IO carries only comments/reply/like/pin/viewer-count — never video.
 //
 // Playback prefers the browser's native HLS (Safari/iOS) and falls back to
@@ -17,7 +19,7 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 export type PlayerStatus =
   | "not-configured"
@@ -71,7 +73,7 @@ export function hlsUrlFor(livestreamId: string): string | null {
   return `${base.replace(/\/$/, "")}/${livestreamId}/index.m3u8`;
 }
 
-export function LivestreamPlayer({
+function LivestreamPlayerSurface({
   livestreamId,
   status,
   className,
@@ -134,7 +136,9 @@ export function LivestreamPlayer({
 
   const handleVideoError = () => {
     try {
-      report("error");
+      // Native HLS errors while the lifecycle remains LIVE are handled by the
+      // effect's indefinite 2-second retry controller.
+      report(status === "LIVE" ? "waiting-stream" : "error");
     } catch {
       // The fallback overlay is preferable to a page-level crash.
     }
@@ -159,33 +163,65 @@ export function LivestreamPlayer({
     if (video == null) return undefined;
 
     let cancelled = false;
-    // Bounded retry for the "publisher just started, no segments yet" race.
-    // A permanently missing/forbidden manifest must surface as an error
-    // instead of retrying for the whole page lifetime.
-    let networkRetries = 0;
-    const MAX_NETWORK_RETRIES = 6;
-    const retryTimers: number[] = [];
+    let retryTimer: number | null = null;
+    let mediaRecoveryAttempted = false;
+    const cacheBustedUrl = () => `${hlsUrl}?t=${Date.now()}`;
+    const clearRetry = () => {
+      if (retryTimer != null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
 
-    function handleFatalError() {
-      if (!cancelled) report("error");
+    function markPlaying() {
+      if (cancelled) return;
+      clearRetry();
+      mediaRecoveryAttempted = false;
+      report("playing");
     }
 
-    // Native HLS (Safari/iOS) — no library needed.
+    function destroyHls() {
+      if (hlsRef.current != null) {
+        try {
+          hlsRef.current.destroy();
+        } catch {}
+        hlsRef.current = null;
+      }
+    }
+
+    // Native HLS (Safari/iOS) — retry the cache-busted manifest forever while
+    // MySQL still says LIVE. Cleanup/status changes are the only stop signal.
     if (video.canPlayType("application/vnd.apple.mpegurl") !== "") {
+      const loadNative = () => {
+        if (cancelled) return;
+        video.src = cacheBustedUrl();
+        video.load();
+        void video.play().catch(() => {});
+      };
+      const scheduleNativeRetry = () => {
+        if (cancelled || retryTimer != null) return;
+        report("waiting-stream");
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          loadNative();
+        }, 2000);
+      };
       report("starting");
-      video.src = hlsUrl;
-      const onError = () => report("error");
-      video.addEventListener("error", onError);
+      video.addEventListener("error", scheduleNativeRetry);
+      video.addEventListener("playing", markPlaying);
+      loadNative();
       return () => {
         cancelled = true;
-        video.removeEventListener("error", onError);
+        clearRetry();
+        video.removeEventListener("error", scheduleNativeRetry);
+        video.removeEventListener("playing", markPlaying);
         destroyHls();
         video.removeAttribute("src");
         video.load();
       };
     }
 
-    // Every other modern browser (Chromium/Firefox) — MS/E + hls.js.
+    // Every other modern browser (Chromium/Firefox) — MSE + hls.js.
     // Import is lazy so the native-HLS code path never pays for the library.
     void (async () => {
       try {
@@ -202,98 +238,74 @@ export function LivestreamPlayer({
         }
         report("starting");
         const hls = new Hls({
-          autoStartLoad: true,
-          debug: false,
+          lowLatencyMode: true,
+          maxBufferLength: 6,
+          maxMaxBufferLength: 10,
+          backBufferLength: 0,
+          liveSyncDurationCount: 2,
+          liveMaxLatencyDurationCount: 4,
           enableWorker: true,
+          xhrSetup: (xhr) => xhr.setRequestHeader("Cache-Control", "no-cache"),
         });
         hlsRef.current = hls;
 
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(hlsUrl));
+        const scheduleHlsRetry = () => {
+          if (cancelled || retryTimer != null) return;
+          report("waiting-stream");
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (cancelled || hlsRef.current !== hls) return;
+            try {
+              hls.loadSource(cacheBustedUrl());
+              hls.startLoad();
+            } catch {
+              scheduleHlsRetry();
+            }
+          }, 2000);
+        };
+
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(cacheBustedUrl()));
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return;
-          networkRetries = 0;
-          // Playback is muted (autoplay policy) — fire it, then treat a
-          // parsed manifest as "signal present" so the overlay clears even
-          // if the browser is slow to dispatch the first `playing` event.
+          // A manifest alone does not prove that OBS has produced playable media.
           void video.play().catch(() => {});
-          report("playing");
         });
-        hls.on(Hls.Events.FRAG_LOADED, () => {
-          if (cancelled) return;
-          report("playing");
-        });
+        hls.on(Hls.Events.FRAG_LOADED, markPlaying);
         hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (cancelled) return;
-          if (!data.fatal) return;
-          const isManifestError = data.type === Hls.ErrorTypes.NETWORK_ERROR;
-          if (isManifestError) {
-            // Manifest/segments not there yet — the publisher jumped into the
-            // livestream a moment ago. Surface the waiting state and keep
-            // retrying on the hls.js reconnect cycle, but only for a bounded
-            // number of attempts: a permanently missing or forbidden manifest
-            // (403/404, wrong HLS base) must surface as an error.
-            if (networkRetries >= MAX_NETWORK_RETRIES) {
-              handleFatalError();
-              return;
-            }
-            networkRetries += 1;
-            report("waiting-stream");
-          } else {
-            handleFatalError();
+          if (cancelled || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            scheduleHlsRetry();
+            return;
           }
-          try {
-            switch (data.type) {
-              case Hls.ErrorTypes.NETWORK_ERROR:
-                // Back off briefly, then try reloading the manifest. This
-                // covers the "just started, no segments yet" race.
-                const timer = window.setTimeout(() => {
-                  if (cancelled || hlsRef.current == null) return;
-                  try {
-                    hls.startLoad();
-                  } catch {}
-                }, 1200);
-                retryTimers.push(timer);
-                break;
-              case Hls.ErrorTypes.MEDIA_ERROR:
-                try {
-                  hls.recoverMediaError();
-                } catch {
-                  handleFatalError();
-                }
-                break;
-              default:
-                handleFatalError();
-                break;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            if (!mediaRecoveryAttempted) {
+              mediaRecoveryAttempted = true;
+              try {
+                hls.recoverMediaError();
+                return;
+              } catch {
+                // Fall through to a fresh manifest retry.
+              }
             }
-          } catch {
-            handleFatalError();
+            mediaRecoveryAttempted = false;
+            scheduleHlsRetry();
+            return;
           }
+          report("error");
         });
 
         hls.attachMedia(video);
       } catch {
-        handleFatalError();
+        if (!cancelled) report("error");
       }
     })();
 
-    function destroyHls() {
-      if (hlsRef.current != null) {
-        try {
-          hlsRef.current.destroy();
-        } catch {}
-        hlsRef.current = null;
-      }
-    }
-
     return () => {
       cancelled = true;
-      for (const timer of retryTimers) window.clearTimeout(timer);
-      retryTimers.length = 0;
+      clearRetry();
       destroyHls();
-      if (video != null) {
-        video.removeAttribute("src");
-        video.load();
-      }
+      video.removeAttribute("src");
+      video.load();
     };
   }, [hlsUrl, status]);
 
@@ -343,3 +355,20 @@ export function LivestreamPlayer({
     </div>
   );
 }
+
+/**
+ * Memoized player surface. Pin/comment/like socket traffic re-renders the
+ * parent room or studio on every event; the memo boundary means those
+ * re-renders never re-execute this component's render or touch the HLS
+ * lifecycle unless the stream identity, lifecycle status, styling, or observer
+ * changes. Socket pin state is not a prop, key, or HLS-effect dependency; the
+ * studio passes React's stable state setter as its observer.
+ */
+export const LivestreamPlayer = memo(
+  LivestreamPlayerSurface,
+  (prev, next) =>
+    prev.livestreamId === next.livestreamId &&
+    prev.status === next.status &&
+    prev.className === next.className &&
+    prev.onStatusChange === next.onStatusChange,
+);

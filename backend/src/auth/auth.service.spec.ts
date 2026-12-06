@@ -153,4 +153,35 @@ describe('AuthService', () => {
     expect(result).not.toHaveProperty('passwordHash');
     expect(result.id).toBe('u1');
   });
+
+  it('verifyPassword: accepts the current password without issuing tokens or exposing the hash', async () => {
+    users.requireActiveById.mockResolvedValue(userFixture);
+    mockedBcrypt.compare.mockResolvedValue(true as never);
+
+    const result = await service.verifyPassword('u1', 'Password123');
+
+    expect(users.requireActiveById).toHaveBeenCalledWith('u1');
+    expect(mockedBcrypt.compare).toHaveBeenCalledWith('Password123', 'stored-hash');
+    expect(result).toEqual({ verified: true });
+    expect(tokens.signAccessToken).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('passwordHash');
+  });
+
+  it('verifyPassword: rejects a wrong password with a generic 401', async () => {
+    users.requireActiveById.mockResolvedValue(userFixture);
+    mockedBcrypt.compare.mockResolvedValue(false as never);
+
+    await expect(service.verifyPassword('u1', 'WrongPass99')).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('verifyPassword: maps an inactive or missing account to the same 401', async () => {
+    users.requireActiveById.mockRejectedValue(new Error('not active'));
+
+    await expect(service.verifyPassword('u1', 'Password123')).rejects.toThrow(
+      UnauthorizedException,
+    );
+    expect(mockedBcrypt.compare).not.toHaveBeenCalled();
+  });
 });

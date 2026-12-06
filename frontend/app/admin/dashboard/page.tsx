@@ -1,204 +1,167 @@
 "use client";
 
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from "react";
 import Link from "next/link";
-import { adminDashboardApi, type AdminDashboardStats } from "../../../lib/api";
-import { errMsg, fmtDate, fmtPrice } from "../../../lib/format";
+import { useCallback, useEffect, useState } from "react";
+import { AdminCommerceTrendChart } from "../../../components/admin-charts";
 import {
   Alert,
   Card,
-  EmptyState,
   ErrorState,
-  OrderStatusBadge,
   PageHeader,
   Skeleton,
   StatCard,
-  TD,
-  TH,
 } from "../../../components/ui";
+import {
+  adminDashboardApi,
+  type AdminDashboardOverview,
+} from "../../../lib/api";
+import { errMsg, fmtNumber, fmtPrice } from "../../../lib/format";
 
-const STATUS_ORDER = ["PREPARING", "PACKED", "SHIPPING", "ARRIVED", "DELIVERED", "CANCELLED"] as const;
+const PERIODS = [
+  { value: "7d" as const, label: "7 ngày" },
+  { value: "30d" as const, label: "30 ngày" },
+];
 
-function StatGridSkeleton() {
+function LoadingFrame() {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <Skeleton key={i} className="h-24" />
-      ))}
-    </div>
+    <>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <Skeleton key={index} className="h-24" />
+        ))}
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <Skeleton key={index} className="h-28" />
+        ))}
+      </div>
+      <Skeleton className="h-96" />
+    </>
   );
 }
 
 export default function AdminDashboardPage() {
-  const [data, setData] = useState<AdminDashboardStats | null>(null);
+  const [period, setPeriod] = useState<"7d" | "30d">("7d");
+  const [data, setData] = useState<AdminDashboardOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchData = async () => {
+  const load = useCallback(async (nextPeriod: "7d" | "30d") => {
     setLoading(true);
     setError(null);
     try {
-      const res = await adminDashboardApi.stats();
-      setData(res);
-    } catch (err: unknown) {
-      setError(errMsg(err, "Không thể tải tổng quan hệ thống"));
+      setData(await adminDashboardApi.overview({ period: nextPeriod }));
+    } catch (cause: unknown) {
+      setError(errMsg(cause, "Không thể tải trung tâm điều hành"));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     void adminDashboardApi
-      .stats()
-      .then((res) => {
-        if (cancelled) return;
-        setData(res);
-        setLoading(false);
+      .overview({ period })
+      .then((response) => {
+        if (!cancelled) setData(response);
       })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(errMsg(err, "Không thể tải tổng quan hệ thống"));
-        setLoading(false);
+      .catch((cause: unknown) => {
+        if (!cancelled) setError(errMsg(cause, "Không thể tải trung tâm điều hành"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  if (loading && data == null) {
-    return (
-      <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-        <PageHeader title="Dashboard" description="Tổng quan vận hành toàn sàn NowMall." />
-        <StatGridSkeleton />
-        <Skeleton className="h-40 w-full" />
-        <Skeleton className="h-64 w-full" />
-      </div>
-    );
-  }
-
-  if (error != null && data == null) {
-    return (
-      <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
-        <PageHeader title="Dashboard" description="Tổng quan vận hành toàn sàn NowMall." />
-        <ErrorState message={error} onRetry={() => void fetchData()} />
-      </div>
-    );
-  }
-
-  if (data == null) return null;
-
-  const maxStatus = Math.max(1, ...STATUS_ORDER.map((k) => data.byStatus[k] ?? 0));
+  }, [period]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
-        title="Dashboard"
-        description="Số liệu thực từ hệ thống — không ước tính, không dữ liệu giả."
+        title="Trung tâm điều hành"
+        description="GMV, doanh thu nền tảng và các hàng đợi cần xử lý trên toàn sàn."
         actions={
-          <>
-            <Link
-              href="/admin/orders"
-              className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-transparent dark:text-zinc-300"
-            >
-              Đơn hàng
-            </Link>
-            <Link
-              href="/admin/finance"
-              className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
-            >
-              Tài chính
-            </Link>
-          </>
+          <div className="flex rounded-lg border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Kỳ biểu đồ">
+            {PERIODS.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                aria-pressed={period === item.value}
+                onClick={() => setPeriod(item.value)}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${period === item.value ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         }
       />
 
-      {error != null && (
+      {error != null && data != null && (
         <Alert tone="error" onClose={() => setError(null)}>
           {error}
         </Alert>
       )}
 
-      {/* KPI grid — real counts only */}
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <StatCard label="Người dùng" value={data.counts.users.toLocaleString("vi-VN")} sub="Toàn sàn" />
-        <StatCard label="Seller" value={data.counts.sellers.toLocaleString("vi-VN")} />
-        <StatCard label="Cửa hàng" value={data.counts.shops.toLocaleString("vi-VN")} accent="info" />
-        <StatCard label="Sản phẩm" value={data.counts.products.toLocaleString("vi-VN")} />
-        <StatCard label="Đơn hàng" value={data.counts.orders.toLocaleString("vi-VN")} accent="success" />
-        <StatCard label="Tồn kho (tổng SL)" value={data.counts.totalInventory.toLocaleString("vi-VN")} sub="Số lượng tồn" />
-      </section>
+      {loading && data == null && <LoadingFrame />}
+      {error != null && data == null && (
+        <ErrorState message={error} onRetry={() => void load(period)} />
+      )}
 
-      {/* Orders by status — proportional bars from real byStatus */}
-      <Card className="p-4 sm:p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Đơn hàng theo trạng thái</h2>
-          <span className="text-xs text-zinc-500">PREPARING → DELIVERED</span>
-        </div>
-        <div className="mt-4 space-y-2.5">
-          {STATUS_ORDER.map((k) => {
-            const v = data.byStatus[k] ?? 0;
-            const pct = Math.round((v / maxStatus) * 100);
-            return (
-              <div key={k} className="flex items-center gap-3">
-                <span className="w-24 shrink-0 text-xs font-medium text-zinc-600 dark:text-zinc-400">{k}</span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-                  <div
-                    className="h-full rounded-full bg-zinc-900 transition-all dark:bg-zinc-100"
-                    style={{ width: `${pct}%` }}
-                    aria-hidden
-                  />
-                </div>
-                <span className="w-10 text-right text-xs font-semibold text-zinc-900 dark:text-zinc-100">{v}</span>
-                <span className="hidden sm:inline-flex">
-                  <OrderStatusBadge status={k} />
-                </span>
+      {data != null && (
+        <div className={loading ? "space-y-6 opacity-60" : "space-y-6"} aria-busy={loading}>
+          <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Chỉ số điều hành">
+            <StatCard label="GMV toàn nền tảng" value={fmtPrice(data.kpis.gmv)} sub="Thanh toán thành công" accent="info" />
+            <StatCard label="Hoa hồng nền tảng" value={fmtPrice(data.kpis.platformRevenue)} sub="Theo settlement hợp lệ" accent="success" />
+            <StatCard label="Đơn hàng hợp lệ" value={fmtNumber(data.kpis.validOrders)} sub="Đã thanh toán, chưa hủy" />
+            <StatCard label="Shop đang hoạt động" value={fmtNumber(data.kpis.activeShops)} sub="Trạng thái ACTIVE" />
+          </section>
+
+          <section aria-labelledby="triage-heading">
+            <div className="mb-3 flex items-end justify-between gap-3">
+              <div>
+                <h2 id="triage-heading" className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Hàng đợi ưu tiên</h2>
+                <p className="mt-0.5 text-xs text-zinc-500">Đi thẳng đến màn hình xử lý chuyên dụng.</p>
               </div>
-            );
-          })}
-        </div>
-        <p className="mt-3 text-xs text-zinc-400">Thanh tỉ lệ dựa trên trạng thái có số lượng lớn nhất — dữ liệu thực từ API.</p>
-      </Card>
+            </div>
+            <div className="grid gap-3 md:grid-cols-3">
+              <Link href="/admin/withdrawals" className="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-zinc-100">
+                <Card className="h-full p-4 transition hover:-translate-y-0.5 hover:shadow-sm">
+                  <p className="text-xs font-medium text-zinc-500">Yêu cầu rút tiền chờ duyệt</p>
+                  <p className="mt-2 text-2xl font-semibold text-amber-600">{fmtNumber(data.triage.pendingWithdrawals)}</p>
+                  <p className="mt-2 text-xs text-zinc-500">Mở quản lý rút tiền →</p>
+                </Card>
+              </Link>
+              <Link href="/admin/returns" className="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-zinc-100">
+                <Card className="h-full p-4 transition hover:-translate-y-0.5 hover:shadow-sm">
+                  <p className="text-xs font-medium text-zinc-500">Khiếu nại trả hàng / hoàn tiền</p>
+                  <p className="mt-2 text-2xl font-semibold text-rose-600">{fmtNumber(data.triage.openReturns)}</p>
+                  <p className="mt-2 text-xs text-zinc-500">Mở quản lý trả hàng →</p>
+                </Card>
+              </Link>
+              <Link href="/admin/livestreams" className="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-zinc-100">
+                <Card className="h-full p-4 transition hover:-translate-y-0.5 hover:shadow-sm">
+                  <p className="text-xs font-medium text-zinc-500">Báo cáo vi phạm livestream</p>
+                  <p className="mt-2 text-2xl font-semibold text-zinc-900 dark:text-zinc-50">{fmtNumber(data.triage.livestreamReports)}</p>
+                  <p className="mt-2 text-xs text-zinc-500">Phase 3 sẽ bổ sung nguồn báo cáo →</p>
+                </Card>
+              </Link>
+            </div>
+          </section>
 
-      {/* Recent orders */}
-      <section>
-        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Đơn hàng mới nhất</h2>
-        {data.recentOrders.length === 0 ? (
-          <div className="mt-3">
-            <EmptyState title="Chưa có đơn hàng gần đây" description="Đơn hàng mới sẽ xuất hiện tại đây sau khi khách thanh toán thành công." icon="📦" />
-          </div>
-        ) : (
-          <div className="mt-3 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
-            <table className="w-full min-w-[640px] border-collapse bg-white text-sm dark:bg-zinc-950">
-              <thead>
-                <tr>
-                  <TH>Mã đơn</TH>
-                  <TH>Cửa hàng</TH>
-                  <TH>Trạng thái</TH>
-                  <TH className="text-right">Tổng tiền</TH>
-                  <TH>Ngày tạo</TH>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recentOrders.map((o) => (
-                  <tr key={o.id}>
-                    <TD className="font-mono text-xs font-medium text-zinc-900 dark:text-zinc-100">{o.orderCode}</TD>
-                    <TD>{o.shopName ?? "—"}</TD>
-                    <TD>
-                      <OrderStatusBadge status={o.status} />
-                    </TD>
-                    <TD className="text-right font-semibold text-rose-600">{fmtPrice(o.totalAmount)}</TD>
-                    <TD className="text-xs text-zinc-500">{fmtDate(o.createdAt)}</TD>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+          <Card className="p-4 sm:p-5">
+            <div className="mb-4">
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Xu hướng thương mại</h2>
+              <p className="mt-1 text-xs text-zinc-500">GMV và số đơn dùng hai biểu đồ nhỏ cùng ngày, không dùng trục kép.</p>
+            </div>
+            <AdminCommerceTrendChart data={data.trend} />
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

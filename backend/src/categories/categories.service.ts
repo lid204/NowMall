@@ -109,4 +109,13 @@ export class CategoriesService {
     await this.prisma.category.delete({ where: { id } });
     return { id, deleted: true };
   }
+  listCate(){
+    return this.prisma.category.findMany();
+  }
+  createCate(dto: any){
+    return this.prisma.category.create({data:{name:dto.name,slug:'cat-'+Date.now()}})
+  }
+  removeCata(id:string){
+    return this.prisma.category.delete({where:{id}})
+  }
 }

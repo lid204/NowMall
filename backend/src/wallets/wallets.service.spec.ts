@@ -7,6 +7,7 @@ function makePrisma() {
   return {
     wallet: {
       upsert: vi.fn(),
+      findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       createMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
@@ -291,9 +292,15 @@ describe('WalletsService', () => {
       data: { reference: 'WALLET_HOLD:o1' },
     });
     // New credits land in holdBalance (escrow), not the withdrawable balance.
-    expect(prisma.wallet.updateMany).toHaveBeenCalledWith({
+    expect(prisma.wallet.upsert).toHaveBeenCalledWith({
       where: { shopId: 'shop1' },
-      data: { holdBalance: { increment: new Prisma.Decimal('190000.00') } },
+      create: {
+        shopId: 'shop1',
+        balance: new Prisma.Decimal(0),
+        holdBalance: new Prisma.Decimal('190000.00'),
+        pendingBalance: new Prisma.Decimal(0),
+      },
+      update: { holdBalance: { increment: new Prisma.Decimal('190000.00') } },
     });
   });
 
@@ -365,7 +372,13 @@ describe('WalletsService', () => {
 
   it('creates the wallet on the first credit', async () => {
     prisma.financialTransaction.findUnique.mockResolvedValue({ id: 'ft1', reference: null });
-    prisma.wallet.createMany.mockResolvedValue({ count: 1 });
+    prisma.wallet.upsert.mockResolvedValue({
+      id: 'w1',
+      shopId: 'shop1',
+      balance: new Prisma.Decimal(0),
+      holdBalance: new Prisma.Decimal('190000.00'),
+      pendingBalance: new Prisma.Decimal(0),
+    });
 
     await service.creditOrderSettlement(
       'pay1',
@@ -375,16 +388,145 @@ describe('WalletsService', () => {
       prisma as never,
     );
 
-    expect(prisma.wallet.createMany).toHaveBeenCalledWith({
-      data: [{
+    // One atomic upsert: either create-with-amount or increment — never a
+    // createMany/updateMany gap that could mutate zero wallet rows.
+    expect(prisma.wallet.upsert).toHaveBeenCalledWith({
+      where: { shopId: 'shop1' },
+      create: {
         shopId: 'shop1',
         balance: new Prisma.Decimal(0),
         holdBalance: new Prisma.Decimal('190000.00'),
         pendingBalance: new Prisma.Decimal(0),
-      }],
-      skipDuplicates: true,
+      },
+      update: { holdBalance: { increment: new Prisma.Decimal('190000.00') } },
     });
-    // The wallet was created with the escrow amount, so no increment is needed.
+    expect(prisma.wallet.createMany).not.toHaveBeenCalled();
     expect(prisma.wallet.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('increments the existing wallet hold via upsert', async () => {
+    prisma.financialTransaction.findUnique.mockResolvedValue({ id: 'ft1', reference: null });
+    prisma.wallet.upsert.mockResolvedValue({
+      id: 'w1',
+      shopId: 'shop1',
+      balance: new Prisma.Decimal(0),
+      holdBalance: new Prisma.Decimal('380000.00'),
+      pendingBalance: new Prisma.Decimal(0),
+    });
+
+    await service.creditOrderSettlement(
+      'pay1',
+      'o1',
+      'shop1',
+      new Prisma.Decimal('190000.00'),
+      prisma as never,
+    );
+
+    expect(prisma.wallet.upsert).toHaveBeenCalledTimes(1);
+    expect(prisma.wallet.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: { holdBalance: { increment: new Prisma.Decimal('190000.00') } },
+      }),
+    );
+  });
+
+  it('propagates wallet write failures so the payment transaction rolls back', async () => {
+    prisma.financialTransaction.findUnique.mockResolvedValue({ id: 'ft1', reference: null });
+    prisma.wallet.upsert.mockRejectedValue(new Error('wallet write failed'));
+
+    await expect(
+      service.creditOrderSettlement('pay1', 'o1', 'shop1', new Prisma.Decimal('190000.00'), prisma as never),
+    ).rejects.toThrow('wallet write failed');
+    // The failure surfaces instead of being swallowed — the caller's
+    // transaction (payment success, orders, inventory, cart) rolls back.
+  });
+
+  // ── Escrow release on COMPLETED ──────────────────────────────────────
+
+  function makeReleaseTx(overrides: {
+    settlementReference?: string | null;
+    holdDebited?: Prisma.Decimal;
+    holdBalance?: Prisma.Decimal;
+  } = {}) {
+    return {
+      financialTransaction: {
+        findFirst: vi.fn().mockResolvedValue(
+          overrides.settlementReference === undefined
+            ? null
+            : { reference: overrides.settlementReference },
+        ),
+      },
+      refund: {
+        aggregate: vi.fn().mockResolvedValue({
+          _sum: { holdDebited: overrides.holdDebited ?? new Prisma.Decimal(0) },
+        }),
+      },
+      wallet: {
+        findUnique: vi.fn().mockResolvedValue({
+          holdBalance: overrides.holdBalance ?? new Prisma.Decimal('200000.00'),
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+  }
+
+  it('releases sellerAmount minus refund debits from hold to balance on completion', async () => {
+    const tx = makeReleaseTx({
+      settlementReference: 'WALLET_HOLD:o1',
+      holdDebited: new Prisma.Decimal('10000.00'),
+    });
+
+    const released = await service.releaseOrderHold(
+      'pay1',
+      'o1',
+      'shop1',
+      new Prisma.Decimal('190000.00'),
+      tx as never,
+    );
+
+    expect(released.toNumber()).toBe(180000);
+    expect(tx.wallet.updateMany).toHaveBeenCalledWith({
+      where: { shopId: 'shop1', holdBalance: { gte: new Prisma.Decimal('180000.00') } },
+      data: {
+        holdBalance: { decrement: new Prisma.Decimal('180000.00') },
+        balance: { increment: new Prisma.Decimal('180000.00') },
+      },
+    });
+  });
+
+  it('releases nothing for a legacy pre-escrow order (funds already in balance)', async () => {
+    const tx = makeReleaseTx({ settlementReference: 'WALLET_CREDIT:o1' });
+
+    const released = await service.releaseOrderHold(
+      'pay1',
+      'o1',
+      'shop1',
+      new Prisma.Decimal('190000.00'),
+      tx as never,
+    );
+
+    expect(released.toNumber()).toBe(0);
+    expect(tx.wallet.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('aborts completion when the settlement ledger row exists without its escrow hold claim', async () => {
+    // A modern settlement row with a null reference means the hold was never
+    // credited (partial repair / data corruption). Completing silently would
+    // strand the seller's money, so the whole completion must roll back.
+    const tx = makeReleaseTx({ settlementReference: null });
+
+    await expect(
+      service.releaseOrderHold('pay1', 'o1', 'shop1', new Prisma.Decimal('190000.00'), tx as never),
+    ).rejects.toThrow(ConflictException);
+    expect(tx.wallet.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('aborts completion when the settlement ledger row is missing entirely', async () => {
+    const tx = makeReleaseTx();
+
+    await expect(
+      service.releaseOrderHold('pay1', 'o1', 'shop1', new Prisma.Decimal('190000.00'), tx as never),
+    ).rejects.toThrow(ConflictException);
+    expect(tx.wallet.updateMany).not.toHaveBeenCalled();
   });
 });

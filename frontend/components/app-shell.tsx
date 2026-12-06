@@ -1,23 +1,52 @@
 "use client";
 
+/* eslint-disable react-hooks/set-state-in-effect */
+
 // Shared SELLER/ADMIN workspace shell: grouped sidebar (desktop) +
 // drawer navigation (mobile) + slim top bar with account menu.
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "../lib/auth-context";
+import { adminDashboardApi, sellerDashboardApi } from "../lib/api";
 import { ADMIN_NAV, SELLER_NAV, type NavGroup } from "./nav-config";
+import { NotificationBell } from "./notification-bell";
 import { cn, Dropdown, Drawer, MenuItem, Spinner } from "./ui";
+
+type Role = "SELLER" | "ADMIN";
+type BadgeCounts = Record<string, number>;
+
+function badgeLabel(count: number): string {
+  return count > 99 ? "99+" : String(count);
+}
+
+function badgesForRole(role: Role, data: Awaited<ReturnType<typeof sellerDashboardApi.badges> | ReturnType<typeof adminDashboardApi.badges>>): BadgeCounts {
+  if (role === "SELLER") {
+    const seller = data as Awaited<ReturnType<typeof sellerDashboardApi.badges>>;
+    return {
+      "/seller/orders": seller.preparingOrders,
+      "/seller/returns": seller.pendingReturns,
+    };
+  }
+  const admin = data as Awaited<ReturnType<typeof adminDashboardApi.badges>>;
+  return {
+    "/admin/returns": admin.openReturns,
+    "/admin/withdrawals": admin.pendingWithdrawals,
+    "/admin/livestreams": admin.pendingLivestreamReports,
+  };
+}
 
 function NavList({
   groups,
   onNavigate,
   pathname,
+  badges,
 }: {
   groups: NavGroup[];
   onNavigate?: () => void;
   pathname: string;
+  badges: BadgeCounts;
 }) {
   return (
     <nav className="flex flex-col gap-5" aria-label="Điều hướng">
@@ -32,20 +61,30 @@ function NavList({
             {g.items.map((item) => {
               const pathOnly = item.href.split("?")[0] ?? item.href;
               const active = pathname === pathOnly || (pathOnly !== "/" && pathname.startsWith(pathOnly));
+              const count = badges[pathOnly] ?? 0;
               return (
                 <li key={item.href}>
                   <Link
                     href={item.href}
                     onClick={onNavigate}
                     aria-current={active ? "page" : undefined}
+                    aria-label={count > 0 ? `${item.label}, ${count} mục chưa xử lý` : undefined}
                     className={cn(
-                      "block rounded-lg px-3 py-2 text-sm transition-all duration-200",
+                      "flex items-center justify-between rounded-lg px-3 py-2 text-sm transition-all duration-200",
                       active
                         ? "bg-zinc-900 font-medium text-white shadow-sm dark:bg-zinc-100 dark:text-zinc-900"
                         : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 hover:translate-x-0.5 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100",
                     )}
                   >
-                    {item.label}
+                    <span className="min-w-0 truncate">{item.label}</span>
+                    {count > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="ml-2 min-w-[20px] shrink-0 rounded-full bg-red-600 px-1.5 py-0.5 text-center text-[11px] font-bold leading-none text-white shadow-sm"
+                      >
+                        {badgeLabel(count)}
+                      </span>
+                    )}
                   </Link>
                 </li>
               );
@@ -62,7 +101,7 @@ export function AppShell({
   title,
   children,
 }: {
-  role: "SELLER" | "ADMIN";
+  role: Role;
   title: string;
   children: ReactNode;
 }) {
@@ -70,8 +109,36 @@ export function AppShell({
   const router = useRouter();
   const { user, logout } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [badges, setBadges] = useState<BadgeCounts>({});
   const groups = role === "SELLER" ? SELLER_NAV : ADMIN_NAV;
   const homeHref = role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard";
+  const authenticatedForRole = user != null && user.role === role;
+
+  useEffect(() => {
+    if (!authenticatedForRole) {
+      setBadges({});
+      return undefined;
+    }
+
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const data = role === "SELLER"
+          ? await sellerDashboardApi.badges()
+          : await adminDashboardApi.badges();
+        if (!cancelled) setBadges(badgesForRole(role, data));
+      } catch {
+        if (!cancelled) setBadges({});
+      }
+    };
+
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authenticatedForRole, pathname, role]);
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
@@ -84,9 +151,12 @@ export function AppShell({
           <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400">
             {role}
           </span>
+          <div className="ml-auto">
+            <NotificationBell placement="start" />
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto px-3 py-4">
-          <NavList groups={groups} pathname={pathname} />
+          <NavList groups={groups} pathname={pathname} badges={badges} />
         </div>
         <div className="border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <p className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-200">
@@ -120,7 +190,8 @@ export function AppShell({
         <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400">
           {role}
         </span>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          <NotificationBell />
           <Dropdown
             trigger={({ toggle }) => (
               <button
@@ -154,7 +225,12 @@ export function AppShell({
       </div>
 
       <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} title={title}>
-        <NavList groups={groups} pathname={pathname} onNavigate={() => setMenuOpen(false)} />
+        <NavList
+          groups={groups}
+          pathname={pathname}
+          badges={badges}
+          onNavigate={() => setMenuOpen(false)}
+        />
         <div className="mt-6 border-t border-zinc-200 pt-4 dark:border-zinc-800">
           <p className="truncate px-3 text-sm font-medium">{user?.fullName ?? "..."}</p>
           <button

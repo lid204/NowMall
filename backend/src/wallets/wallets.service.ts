@@ -15,8 +15,28 @@ import type {
   WithdrawalQueryDto,
 } from './dto/wallet.dto.js';
 
-const WALLET_CREDIT_PREFIX = 'WALLET_CREDIT:';
-const WALLET_HOLD_PREFIX = 'WALLET_HOLD:';
+export const WALLET_CREDIT_PREFIX = 'WALLET_CREDIT:';
+export const WALLET_HOLD_PREFIX = 'WALLET_HOLD:';
+
+/**
+ * Per-order escrow state, derived from the order's SELLER_SETTLEMENT ledger
+ * marker — the only reliable per-order truth (Wallet.holdBalance is shop-wide
+ * and cannot say whether ONE order was credited).
+ *  - HELD: funds sit in escrow (holdBalance), released on COMPLETED;
+ *  - LEGACY_CREDITED: pre-escrow order, funds already in withdrawable balance;
+ *  - NOT_CREDITED: no ledger row, or one without a recognizable claim — the
+ *    escrow hold for this order was never credited.
+ */
+export type OrderEscrowStatus = 'NOT_CREDITED' | 'HELD' | 'LEGACY_CREDITED';
+
+export function classifyEscrowReference(
+  reference: string | null | undefined,
+  orderId: string,
+): OrderEscrowStatus {
+  if (reference === `${WALLET_HOLD_PREFIX}${orderId}`) return 'HELD';
+  if (reference === `${WALLET_CREDIT_PREFIX}${orderId}`) return 'LEGACY_CREDITED';
+  return 'NOT_CREDITED';
+}
 
 function serializeWallet<T extends {
   balance: Prisma.Decimal;
@@ -229,8 +249,18 @@ export class WalletsService {
       where: { orderId, type: 'SELLER_SETTLEMENT' },
       select: { reference: true },
     });
-    if (settlementTxn?.reference !== `${WALLET_HOLD_PREFIX}${orderId}`) {
+    const expectedHoldMarker = `${WALLET_HOLD_PREFIX}${orderId}`;
+    const legacyMarker = `${WALLET_CREDIT_PREFIX}${orderId}`;
+    if (settlementTxn?.reference === legacyMarker) {
+      // Pre-escrow order: the seller was credited directly into `balance`.
       return new Prisma.Decimal(0);
+    }
+    if (settlementTxn?.reference !== expectedHoldMarker) {
+      // A missing settlement ledger row, or one without its hold claim
+      // (partial repair / data corruption), would complete the order as
+      // SETTLED while silently stranding seller funds. Abort the whole
+      // completion transaction and surface the invariant instead.
+      throw new ConflictException('Seller escrow hold was not credited — completion aborted');
     }
 
     const refundAgg = await client.refund.aggregate({
@@ -305,26 +335,23 @@ export class WalletsService {
     client: Prisma.TransactionClient,
     target: 'hold' | 'balance' = 'hold',
   ): Promise<void> {
-    const created = await client.wallet.createMany({
-      data: [
-        {
-          shopId,
-          balance: target === 'balance' ? amount : new Prisma.Decimal(0),
-          holdBalance: target === 'hold' ? amount : new Prisma.Decimal(0),
-          pendingBalance: new Prisma.Decimal(0),
-        },
-      ],
-      skipDuplicates: true,
+    // One atomic upsert guarantees that either the wallet is created with the
+    // credit or the existing row is incremented exactly once. In particular,
+    // there is no createMany/updateMany gap that could leave the settlement
+    // marker claimed while silently updating zero wallet rows.
+    await client.wallet.upsert({
+      where: { shopId },
+      create: {
+        shopId,
+        balance: target === 'balance' ? amount : new Prisma.Decimal(0),
+        holdBalance: target === 'hold' ? amount : new Prisma.Decimal(0),
+        pendingBalance: new Prisma.Decimal(0),
+      },
+      update:
+        target === 'hold'
+          ? { holdBalance: { increment: amount } }
+          : { balance: { increment: amount } },
     });
-    if (created.count === 0) {
-      await client.wallet.updateMany({
-        where: { shopId },
-        data:
-          target === 'hold'
-            ? { holdBalance: { increment: amount } }
-            : { balance: { increment: amount } },
-      });
-    }
   }
 
   private newId(): string {

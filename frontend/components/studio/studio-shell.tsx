@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Livestream, type Product } from "../../lib/api";
 import { errMsg, fmtPrice } from "../../lib/format";
 import { Alert, Button, Card, Input, useToast } from "../ui";
@@ -31,6 +31,8 @@ type Props = {
   productsError?: string | null;
   /** Retry handler for a failed catalog load. */
   onRetryProducts?: () => void;
+  /** Notifies the page when a realtime status event changes the stream state. */
+  onStreamStatusChange?: (status: "LIVE" | "ENDED") => void;
 };
 
 export function StudioShell({
@@ -42,9 +44,17 @@ export function StudioShell({
   canPin = true,
   productsError = null,
   onRetryProducts,
+  onStreamStatusChange,
 }: Props) {
   const { push } = useToast();
   const studio = useSellerStudio(livestream.id);
+  const streamStatus = studio.status ?? livestream.status;
+  const reportedStatusRef = useRef<"LIVE" | "ENDED" | null>(null);
+  useEffect(() => {
+    if (studio.status == null || reportedStatusRef.current === studio.status) return;
+    reportedStatusRef.current = studio.status;
+    onStreamStatusChange?.(studio.status);
+  }, [onStreamStatusChange, studio.status]);
   const threaded = useMemo(() => threadComments(studio.comments), [studio.comments]);
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>("not-configured");
   const [draft, setDraft] = useState("");
@@ -132,12 +142,12 @@ export function StudioShell({
               {livestream.title}
             </p>
             <p className="text-xs text-zinc-500">
-              {livestream.type === "SUPER" ? "Super Live" : `Shop ${livestream.shop?.name ?? ""}`} · {livestream.status}
+              {livestream.type === "SUPER" ? "Super Live" : `Shop ${livestream.shop?.name ?? ""}`} · {streamStatus}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <ObsStatusBadge livestreamStatus={livestream.status} playerStatus={playerStatus} />
-            {livestream.status === "LIVE" && (
+            <ObsStatusBadge livestreamStatus={streamStatus} playerStatus={playerStatus} />
+            {streamStatus === "LIVE" && (
               <Button variant="danger" size="sm" loading={ending} onClick={() => void handleEnd()}>
                 Kết thúc
               </Button>
@@ -149,7 +159,7 @@ export function StudioShell({
           <div className="space-y-3 lg:col-span-2">
             <LivestreamPlayer
               livestreamId={livestream.id}
-              status={livestream.status}
+              status={streamStatus}
               onStatusChange={setPlayerStatus}
             />
             <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-600 dark:text-zinc-400">
@@ -164,7 +174,7 @@ export function StudioShell({
               </span>
             </div>
             {studio.error != null && <Alert tone="error">{studio.error}</Alert>}
-            <IngestPanel livestreamId={livestream.id} livestreamStatus={livestream.status} />
+            <IngestPanel livestreamId={livestream.id} livestreamStatus={streamStatus} />
           </div>
 
           <div className="space-y-3">
@@ -196,7 +206,7 @@ export function StudioShell({
                     Sản phẩm đang ghim trên Live
                   </h4>
                   {pinnedIds.length > 0 ? (
-                    <ul className="space-y-2">
+                    <ul className="max-h-64 space-y-2 overflow-y-auto pr-1">
                       {pinnedIds.map((pid) => {
                         const pinnedProduct = studio.pinnedProducts[pid] ?? products.find((p) => p.id === pid) ?? null;
                         const pinnedProductImage =
@@ -273,13 +283,20 @@ export function StudioShell({
                   </p>
                 ) : (
                   <ul className="max-h-64 space-y-1 overflow-y-auto pr-1">
-                    {filteredProducts.map((p) => (
+                    {filteredProducts.map((p) => {
+                      const isPinned = pinnedIds.includes(p.id);
+                      return (
                       <li key={p.id}>
                         <button
                           type="button"
                           onClick={() => void doPin(p)}
-                          disabled={pinBusy || p.status !== "ACTIVE" || pinnedId === p.id}
-                          className="flex w-full items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-2 text-left text-xs transition-colors hover:border-zinc-400 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-70 dark:border-zinc-800 dark:hover:bg-zinc-900"
+                          disabled={pinBusy || p.status !== "ACTIVE" || isPinned}
+                          aria-pressed={isPinned}
+                          className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-70 ${
+                            isPinned
+                              ? "border-emerald-400 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950/30"
+                              : "border-zinc-200 hover:border-zinc-400 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900"
+                          }`}
                         >
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-zinc-800 dark:text-zinc-200">{p.name}</span>
@@ -287,16 +304,17 @@ export function StudioShell({
                           </span>
                           <span
                             className={`inline-flex h-7 shrink-0 items-center rounded-md px-2.5 font-semibold text-white ${
-                              pinnedId === p.id
+                              isPinned
                                 ? "bg-emerald-600"
                                 : "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
                             }`}
                           >
-                            {pinnedId === p.id ? "Đang ghim" : "Ghim"}
+                            {isPinned ? "Đang ghim" : "Ghim"}
                           </span>
                         </button>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 )}
               </>

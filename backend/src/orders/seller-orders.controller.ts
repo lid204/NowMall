@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser, type AuthUserPayload } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
@@ -38,6 +38,17 @@ export class SellerOrdersController {
   async detail(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
     const shopId = await this.requireShopId(user.userId);
     return this.ordersService.getSellerOrder(user.userId, shopId, id);
+  }
+
+  /**
+   * Thesis/demo repair for historical SUCCESS payments whose order-level
+   * escrow hold was never credited. The service enforces PREPARING + SUCCESS
+   * and performs the finance/wallet writes atomically and idempotently.
+   */
+  @Post(':id/dev-resync-escrow')
+  async devResyncEscrow(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
+    const shopId = await this.requireShopId(user.userId);
+    return this.ordersService.devResyncOrderEscrow(shopId, id);
   }
 
   @Patch(':id/status')

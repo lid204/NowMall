@@ -9,10 +9,18 @@ import { useAuth } from "../lib/auth-context";
  * Client-side role gate. Backend is the real authority (RBAC guards);
  * this only avoids flashing protected UI to the wrong role.
  */
-export function RequireRole({ role, children }: { role: "SELLER" | "ADMIN"; children: ReactNode }) {
+type AppRole = "USER" | "SELLER" | "ADMIN";
+
+const ROLE_HOME: Record<AppRole, string> = {
+  USER: "/",
+  SELLER: "/seller/dashboard",
+  ADMIN: "/admin/dashboard",
+};
+
+export function RequireRole({ role, children }: { role: AppRole; children: ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const allowed = user != null && (user.role === role || (role === "ADMIN" && user.role === "ADMIN"));
+  const allowed = user?.role === role;
 
   useEffect(() => {
     if (loading) return;
@@ -21,7 +29,7 @@ export function RequireRole({ role, children }: { role: "SELLER" | "ADMIN"; chil
       return;
     }
     if (user.role !== role) {
-      router.replace("/");
+      router.replace(ROLE_HOME[user.role]);
     }
   }, [loading, user, role, router]);
 

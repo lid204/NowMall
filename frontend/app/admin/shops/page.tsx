@@ -1,8 +1,8 @@
 "use client";
 
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from "react";
-import { adminApi, type Shop } from "../../../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { adminApi, type Paged, type Shop } from "../../../lib/api";
 import { errMsg, SHOP_STATUS_LABELS } from "../../../lib/format";
 import {
   Alert,
@@ -11,8 +11,10 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  Input,
   LoadingState,
   PageHeader,
+  Pagination,
   Select,
   Skeleton,
   Table,
@@ -20,6 +22,19 @@ import {
   TH,
   useToast,
 } from "../../../components/ui";
+
+type AdminShop = Shop & {
+  owner: { id: string; fullName: string; email: string };
+};
+
+type AdminShopQuery = {
+  status?: string;
+  search?: string;
+  page: number;
+  limit: number;
+};
+
+const LIMIT = 20;
 
 function shopTone(s: string): "neutral" | "success" | "warning" | "error" {
   if (s === "ACTIVE") return "success";
@@ -29,42 +44,68 @@ function shopTone(s: string): "neutral" | "success" | "warning" | "error" {
 
 export default function AdminShopsPage() {
   const { push } = useToast();
-  const [shops, setShops] = useState<Shop[]>([]);
+  const [shops, setShops] = useState<AdminShop[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [actingId, setActingId] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const requestIdRef = useRef(0);
+  const shopsApiRef = useRef(
+    adminApi.shops as unknown as (query: AdminShopQuery) => Promise<Paged<AdminShop>>,
+  );
 
   useEffect(() => {
+    // Invalidate any in-flight query immediately, before the next debounced request starts.
+    requestIdRef.current += 1;
+    const trimmed = search.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void adminApi
-      .shops(filter || undefined)
+    void shopsApiRef.current({
+      status: status || undefined,
+      search: debouncedSearch || undefined,
+      page,
+      limit: LIMIT,
+    })
       .then((res) => {
-        if (cancelled) return;
-        setShops(res);
+        if (cancelled || requestId !== requestIdRef.current) return;
+        setShops(res.data);
+        setTotal(res.meta.total);
+        setTotalPages(Math.max(1, res.meta.totalPages));
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || requestId !== requestIdRef.current) return;
         setError(errMsg(err, "Không thể tải danh sách cửa hàng"));
         setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [filter, retryNonce]);
+  }, [status, debouncedSearch, page, retryNonce]);
 
-  const changeStatus = async (id: string, status: string) => {
+  const changeStatus = async (id: string, nextStatus: string) => {
     setActingId(id);
     setError(null);
     try {
-      await adminApi.updateShopStatus(id, status);
-      push("success", `Đã chuyển cửa hàng sang ${SHOP_STATUS_LABELS[status] ?? status}`);
-      const res = await adminApi.shops(filter || undefined);
-      setShops(res);
+      await adminApi.updateShopStatus(id, nextStatus);
+      push("success", `Đã chuyển cửa hàng sang ${SHOP_STATUS_LABELS[nextStatus] ?? nextStatus}`);
+      setRetryNonce((n) => n + 1);
     } catch (err: unknown) {
       const m = errMsg(err, "Đổi trạng thái cửa hàng thất bại");
       setError(m);
@@ -79,13 +120,30 @@ export default function AdminShopsPage() {
       <PageHeader title="Cửa hàng" description="Duyệt và quản lý trạng thái cửa hàng trên sàn." />
 
       <Card className="p-4">
-        <div className="max-w-xs">
-          <Select label="Lọc theo trạng thái" value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">Tất cả trạng thái</option>
-            <option value="PENDING">Chờ duyệt</option>
-            <option value="ACTIVE">Hoạt động</option>
-            <option value="SUSPENDED">Tạm khóa</option>
-          </Select>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-48 flex-1">
+            <Input
+              label="Tìm kiếm"
+              placeholder="Tên cửa hàng, chủ shop hoặc email..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <div className="w-48">
+            <Select
+              label="Lọc theo trạng thái"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Tất cả trạng thái</option>
+              <option value="PENDING">Chờ duyệt</option>
+              <option value="ACTIVE">Hoạt động</option>
+              <option value="SUSPENDED">Tạm khóa</option>
+            </Select>
+          </div>
         </div>
       </Card>
 
@@ -103,12 +161,15 @@ export default function AdminShopsPage() {
       ) : shops.length === 0 ? (
         <EmptyState
           title="Không có cửa hàng nào"
-          description={filter ? `Không có cửa hàng ở trạng thái “${SHOP_STATUS_LABELS[filter] ?? filter}”.` : "Chưa có cửa hàng nào trong hệ thống."}
+          description={search || status ? "Thử điều chỉnh trạng thái hoặc từ khóa tìm kiếm." : "Chưa có cửa hàng nào trong hệ thống."}
           icon="🏪"
         />
       ) : (
         <>
-          {/* Mobile cards */}
+          <p className="text-sm text-zinc-500">
+            {total.toLocaleString("vi-VN")} cửa hàng · trang {page} / {totalPages}
+          </p>
+
           <div className="space-y-3 md:hidden">
             {shops.map((s) => (
               <Card key={s.id} className="p-4">
@@ -118,6 +179,10 @@ export default function AdminShopsPage() {
                     <p className="mt-0.5 text-xs text-zinc-500">/{s.slug}</p>
                   </div>
                   <Badge tone={shopTone(s.status)}>{SHOP_STATUS_LABELS[s.status] ?? s.status}</Badge>
+                </div>
+                <div className="mt-3 text-xs text-zinc-500">
+                  <p>{s.owner.fullName}</p>
+                  <p>{s.owner.email}</p>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {(["PENDING", "ACTIVE", "SUSPENDED"] as const).map((st) => (
@@ -140,6 +205,7 @@ export default function AdminShopsPage() {
             <thead>
               <tr>
                 <TH>Tên cửa hàng</TH>
+                <TH>Chủ shop</TH>
                 <TH>Slug</TH>
                 <TH>Trạng thái</TH>
                 <TH>Thao tác</TH>
@@ -149,6 +215,10 @@ export default function AdminShopsPage() {
               {shops.map((s) => (
                 <tr key={s.id}>
                   <TD className="font-medium text-zinc-900 dark:text-zinc-100">{s.name}</TD>
+                  <TD>
+                    <p className="text-sm text-zinc-900 dark:text-zinc-100">{s.owner.fullName}</p>
+                    <p className="text-xs text-zinc-500">{s.owner.email}</p>
+                  </TD>
                   <TD className="text-xs text-zinc-500">/{s.slug}</TD>
                   <TD>
                     <Badge tone={shopTone(s.status)}>{SHOP_STATUS_LABELS[s.status] ?? s.status}</Badge>
@@ -172,6 +242,8 @@ export default function AdminShopsPage() {
               ))}
             </tbody>
           </Table>
+
+          <Pagination page={page} totalPages={totalPages} total={total} onChange={setPage} unitLabel="cửa hàng" />
         </>
       )}
 

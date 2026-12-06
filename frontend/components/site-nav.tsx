@@ -7,6 +7,7 @@ import { useAuth } from "../lib/auth-context";
 import { catalogApi, type Product } from "../lib/api";
 import { fmtPrice } from "../lib/format";
 import { cn, Dropdown, MenuItem } from "./ui";
+import { NotificationBell } from "./notification-bell";
 
 /**
  * Global navbar. Business navigation only:
@@ -235,7 +236,7 @@ export function SiteNav() {
           <Link href="/livestreams" className={linkClass(pathname.startsWith("/livestreams"))}>
             Livestream
           </Link>
-          {!loading && user != null && (
+          {!loading && user?.role === "USER" && (
             <Link
               href="/cart"
               className={cn(linkClass(pathname.startsWith("/cart")), "hidden sm:inline-flex")}
@@ -284,7 +285,9 @@ export function SiteNav() {
               </Link>
             </>
           ) : (
-            <Dropdown
+            <>
+              <NotificationBell />
+              <Dropdown
               trigger={({ open, toggle }) => (
                 <button
                   type="button"
@@ -312,18 +315,19 @@ export function SiteNav() {
                   <MenuItem href="/account" onClick={close}>
                     Tài khoản
                   </MenuItem>
-                  <MenuItem href="/orders" onClick={close}>
-                    Đơn hàng
-                  </MenuItem>
-                  <MenuItem href="/reviews/me" onClick={close}>
-                    Đánh giá của tôi
-                  </MenuItem>
-                  <MenuItem href="/returns/me" onClick={close}>
-                    Trả hàng
-                  </MenuItem>
-                  <MenuItem href="/cart" onClick={close}>
-                    Giỏ hàng
-                  </MenuItem>
+                  {user.role === "USER" && (
+                    <>
+                      <MenuItem href="/orders" onClick={close}>
+                        Đơn hàng
+                      </MenuItem>
+                      <MenuItem href="/returns/me" onClick={close}>
+                        Trả hàng
+                      </MenuItem>
+                      <MenuItem href="/cart" onClick={close}>
+                        Giỏ hàng
+                      </MenuItem>
+                    </>
+                  )}
                   {user.role !== "USER" && (
                     <MenuItem
                       href={user.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"}
@@ -345,12 +349,13 @@ export function SiteNav() {
                 </>
               )}
             </Dropdown>
+            </>
           )}
         </div>
       </div>
 
       {/* Mobile cart shortcut under nav row */}
-      {!loading && user != null && (
+      {!loading && user?.role === "USER" && (
         <div className="flex gap-1 border-t border-zinc-100 px-4 py-1.5 sm:hidden dark:border-zinc-900">
           <Link
             href="/cart"

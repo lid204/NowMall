@@ -2,9 +2,14 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { sellerAnalyticsApi, type SellerAnalyticsResponse } from "../../../lib/api";
-import { errMsg, fmtDate, fmtPrice, fmtNumber } from "../../../lib/format";
+import {
+  sellerAnalyticsApi,
+  type SellerAnalyticsPeriod,
+  type SellerAnalyticsResponse,
+} from "../../../lib/api";
+import { errMsg, fmtDate, fmtNumber, fmtPrice } from "../../../lib/format";
+import { ProductRevenueChart, RevenueLineChart } from "../../../components/seller-charts";
+import { FinancePasswordGate } from "../../../components/finance-password-gate";
 import {
   Card,
   EmptyState,
@@ -13,314 +18,117 @@ import {
   PageHeader,
   Skeleton,
   StatCard,
-  Table,
-  TD,
-  TH,
-  useToast,
 } from "../../../components/ui";
 
-type Period = "7d" | "30d" | "90d" | "custom";
-
-const OPTIONS: { value: Period; label: string }[] = [
-  { value: "7d", label: "7 ngày qua" },
-  { value: "30d", label: "30 ngày qua" },
-  { value: "90d", label: "90 ngày qua" },
-  { value: "custom", label: "Tùy chọn" },
+const PERIODS: { value: SellerAnalyticsPeriod; label: string }[] = [
+  { value: "7d", label: "7 ngày" },
+  { value: "30d", label: "30 ngày" },
+  { value: "all", label: "Tất cả" },
 ];
 
-export default function SellerAnalyticsPage() {
-  const { push } = useToast();
-  const [period, setPeriod] = useState<Period>("30d");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+function RevenueReport() {
+  const [period, setPeriod] = useState<SellerAnalyticsPeriod>("30d");
   const [data, setData] = useState<SellerAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchData = useCallback(async (p: Period, f?: string, t?: string) => {
+  const load = useCallback(async (nextPeriod: SellerAnalyticsPeriod) => {
     setLoading(true);
     setError(null);
-    const useCustom = p === "custom";
-    if (useCustom && (!f || !t)) {
-      setError("Vui lòng chọn từ ngày và đến ngày.");
-      setLoading(false);
-      return;
-    }
     try {
-      const params: Record<string, string> = { period: p };
-      if (useCustom) {
-        params.from = f!;
-        params.to = t!;
-      }
-      const res = await sellerAnalyticsApi.get(params);
-      setData(res);
-    } catch (err: unknown) {
-      setError(errMsg(err, "Không tải được dữ liệu phân tích."));
+      setData(await sellerAnalyticsApi.get({ period: nextPeriod }));
+    } catch (requestError: unknown) {
+      setError(errMsg(requestError, "Không tải được báo cáo doanh thu."));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (period !== "custom") void fetchData(period);
-    else if (from && to) void fetchData("custom", from, to);
-    else setLoading(false);
-  }, [period, from, to, fetchData]);
-
-  const handleApply = () => {
-    if (!from || !to) {
-      push("error", "Vui lòng chọn từ ngày và đến ngày.");
-      return;
-    }
-    void fetchData("custom", from, to);
-  };
+    void load(period);
+  }, [load, period]);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Phân tích"
-        description={data != null ? `Shop: ${data.shop.name} · ${data.shop.slug} · ${data?.period.preset ?? period}` : "Doanh thu, đơn hàng và sản phẩm — số liệu thực từ API."}
-        actions={<Link href="/seller/dashboard" className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900">Về Dashboard</Link>}
+        title="Báo cáo doanh thu"
+        description={data == null ? "Số liệu tài chính thực từ các đơn đã thanh toán." : `Shop: ${data.shop.name} · Số liệu từ đơn thanh toán thành công`}
       />
 
-      {/* Controls */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <label htmlFor="ana-period" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-            Kỳ
-          </label>
-          <select
-            id="ana-period"
-            value={period}
-            onChange={(e) => setPeriod(e.target.value as Period)}
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-          >
-            {OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-          {period === "custom" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Từ ngày" className="rounded-lg border border-zinc-300 bg-white px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" />
-              <span className="text-xs text-zinc-400">đến</span>
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Đến ngày" className="rounded-lg border border-zinc-300 bg-white px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950" />
-              <button type="button" onClick={handleApply} className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-                Áp dụng
-              </button>
-            </div>
+      <Card as="section" className="p-3 sm:p-4">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Kỳ báo cáo doanh thu">
+          <span className="mr-1 text-sm font-medium text-zinc-700 dark:text-zinc-300">Kỳ báo cáo</span>
+          {PERIODS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={period === option.value}
+              onClick={() => setPeriod(option.value)}
+              className={`rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                period === option.value
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+          {data != null && (
+            <span className="ml-auto text-xs text-zinc-400">
+              {data.period.from == null ? "Từ đầu đến nay" : `${fmtDate(data.period.from)} — `}{fmtDate(data.period.to)}
+            </span>
           )}
-          <span className="ml-auto text-xs text-zinc-400">
-            {data != null ? `${fmtDate(data.period.from)} — ${fmtDate(data.period.to)}` : ""}
-          </span>
         </div>
       </Card>
 
-      {error != null && <ErrorState message={error} onRetry={() => void fetchData(period, from, to)} />}
+      {error != null && <ErrorState message={error} onRetry={() => void load(period)} />}
 
       {loading && data == null && !error && (
         <>
-          <LoadingState label="Đang tải dữ liệu phân tích..." />
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-24" />
-            ))}
+          <LoadingState label="Đang tải báo cáo doanh thu..." />
+          <div className="grid gap-3 sm:grid-cols-3">
+            {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-24" />)}
           </div>
         </>
       )}
 
-      {!loading && data == null && error == null && <EmptyState title="Chưa có dữ liệu phân tích" description="Không có dữ liệu thống kê cho kỳ đã chọn." icon="📈" />}
+      {!loading && data == null && error == null && (
+        <EmptyState title="Chưa có dữ liệu doanh thu" description="Không có đơn thanh toán thành công trong kỳ đã chọn." icon="▤" />
+      )}
 
       {data != null && (
-        <>
-          {/* Stat cards */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatCard label="Tổng doanh thu" value={fmtPrice(data.revenue.total)} sub={`${data.period.preset}`} accent="success" />
-            <StatCard label="Tổng đơn hàng" value={fmtNumber(data.orders.total)} sub="Mọi trạng thái" />
-            <StatCard label="Tổng sản phẩm" value={fmtNumber(data.products.total)} />
-            <StatCard
-              label="Cảnh báo tồn kho"
-              value={fmtNumber(data.products.inventory.lowStock)}
-              sub="Sản phẩm ≤ 5"
-              accent={data.products.inventory.lowStock > 0 ? "warning" : undefined}
-            />
-          </div>
+        <div className={`space-y-6 transition-opacity ${loading ? "opacity-55" : "opacity-100"}`}>
+          <section className="grid gap-3 sm:grid-cols-3" aria-label="Tổng hợp doanh thu">
+            <StatCard label="Tổng doanh thu hàng bán (GMV)" value={fmtPrice(data.totals.gmv)} sub="Từ bản ghi đối soát của đơn đã thanh toán" />
+            <StatCard label="Phí sàn khấu trừ" value={fmtPrice(data.totals.platformFee)} sub="Phí nền tảng theo settlement" accent="warning" />
+            <StatCard label="Doanh thu thực nhận" value={fmtPrice(data.totals.netRevenue)} sub="Số tiền seller nhận sau phí" accent="success" />
+          </section>
 
-          {/* Revenue chart (bars from real series) */}
-          {data.revenue.series != null && data.revenue.series.length > 0 ? (
-            <Card className="p-4 sm:p-5">
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Doanh thu theo ngày</h2>
-              <p className="mt-1 text-xs text-zinc-500">Số liệu thực từ API — mỗi cột là một ngày trong kỳ.</p>
-              <div className="mt-4 space-y-2">
-                {(() => {
-                  const max = Math.max(...data.revenue.series!.map((r) => Number(r.revenue)), 1);
-                  return data.revenue.series!.map((row) => {
-                    const pct = (Number(row.revenue) / max) * 100;
-                    return (
-                      <div key={row.date} className="flex items-center gap-3">
-                        <span className="w-20 shrink-0 text-right text-xs text-zinc-500">{fmtDate(row.date)}</span>
-                        <div className="h-7 flex-1 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
-                          <div
-                            className="flex h-full items-center justify-end rounded-full bg-zinc-900 pr-2.5 dark:bg-zinc-100"
-                            style={{ width: `${Math.max(pct, 8)}%` }}
-                          >
-                            <span className="whitespace-nowrap text-[11px] font-medium text-white dark:text-zinc-900">{fmtPrice(row.revenue)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  });
-                })()}
-              </div>
-              <div className="mt-5 overflow-x-auto">
-                <Table>
-                  <thead>
-                    <tr>
-                      <TH>Ngày</TH>
-                      <TH>Doanh thu</TH>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.revenue.series.map((row) => (
-                      <tr key={row.date}>
-                        <TD>{fmtDate(row.date)}</TD>
-                        <TD className="font-medium">{fmtPrice(row.revenue)}</TD>
-                      </tr>
-                    ))}
-                  </tbody>
-                </Table>
-              </div>
-            </Card>
-          ) : (
-            <Card className="p-8 text-center text-sm text-zinc-500">Không có dữ liệu doanh thu theo ngày trong kỳ này.</Card>
-          )}
-
-          {/* Orders by status */}
-          <Card className="p-4 sm:p-5">
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Đơn hàng theo trạng thái</h2>
-            <div className="mt-4">
-              {(() => {
-                const max = Math.max(...Object.values(data.orders.byStatus), 1);
-                const order: [string, string][] = [
-                  ["PREPARING", "Chờ xử lý"],
-                  ["PACKED", "Đã đóng gói"],
-                  ["SHIPPING", "Đang giao"],
-                  ["ARRIVED", "Đã đến nơi"],
-                  ["DELIVERED", "Đã giao"],
-                  ["CANCELLED", "Đã hủy"],
-                ];
-                return order.map(([k, label]) => {
-                  const v = data.orders.byStatus[k] ?? 0;
-                  const pct = (v / max) * 100;
-                  return (
-                    <div key={k} className="flex items-center gap-3 py-1.5">
-                      <span className="w-28 shrink-0 text-right text-xs text-zinc-600 dark:text-zinc-400">{label}</span>
-                      <div className="h-6 flex-1 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
-                        <div className="flex h-full items-center justify-end rounded-full bg-zinc-700 pr-2 dark:bg-zinc-300" style={{ width: `${Math.max(pct, v > 0 ? 12 : 4)}%` }}>
-                          <span className="text-[11px] font-medium text-white dark:text-zinc-900">{fmtNumber(v)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                });
-              })()}
-            </div>
-            <div className="mt-4 overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <TH>Trạng thái</TH>
-                    <TH>Số đơn</TH>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(data.orders.byStatus).map(([k, v]) => (
-                    <tr key={k}>
-                      <TD>{k}</TD>
-                      <TD>{fmtNumber(v as number)}</TD>
-                    </tr>
-                  ))}
-                  {Object.keys(data.orders.byStatus).length === 0 && (
-                    <tr>
-                      <td colSpan={2} className="border-b border-zinc-100 px-4 py-3 text-center text-zinc-400 dark:border-zinc-900">
-                        Chưa có đơn hàng.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </Table>
-            </div>
+          <Card as="section" className="p-4 sm:p-5">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Doanh thu thực nhận theo ngày</h2>
+            <p className="mt-1 text-xs text-zinc-500">Một đường duy nhất, zero-filled cho mọi ngày trong kỳ đã chọn.</p>
+            <div className="mt-4"><RevenueLineChart data={data.dailyNetRevenue} /></div>
           </Card>
 
-          {/* Low stock */}
-          <Card className="p-4 sm:p-5">
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Cảnh báo tồn kho</h2>
-            {data.products.inventory.lowStockItems.length === 0 ? (
-              <p className="mt-2 text-sm text-zinc-500">Không có sản phẩm sắp hết.</p>
-            ) : (
-              <ul className="mt-3 space-y-2">
-                {data.products.inventory.lowStockItems.map((item) => (
-                  <li key={item.productId} className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm dark:border-amber-900 dark:bg-amber-950">
-                    <span className="font-medium">{item.name}</span>
-                    <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:bg-zinc-900 dark:text-amber-300">
-                      Còn {item.quantity}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-
-          {/* Top products */}
-          <Card className="p-4 sm:p-5">
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Top sản phẩm bán chạy</h2>
+          <Card as="section" className="p-4 sm:p-5">
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">Top 5 sản phẩm theo doanh thu</h2>
+            <p className="mt-1 text-xs text-zinc-500">Xếp theo tổng thành tiền dòng sản phẩm · {fmtNumber(data.topProducts.length)} sản phẩm.</p>
             {data.topProducts.length === 0 ? (
-              <p className="mt-2 text-sm text-zinc-500">Chưa có dữ liệu bán hàng trong kỳ này.</p>
+              <p className="mt-4 text-sm text-zinc-400">Chưa có dữ liệu sản phẩm trong kỳ này.</p>
             ) : (
-              <>
-                <div className="mt-3 space-y-2">
-                  {(() => {
-                    const maxQty = Math.max(...data.topProducts.map((p) => p.quantitySold), 1);
-                    return data.topProducts.map((p, i) => (
-                      <div key={p.productId} className="flex items-center gap-3 py-1">
-                        <span className="w-6 shrink-0 text-center text-xs font-bold text-zinc-500">#{i + 1}</span>
-                        <span className="min-w-0 flex-1 truncate text-sm text-zinc-900 dark:text-zinc-100">{p.productName}</span>
-                        <div className="h-6 w-24 shrink-0 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
-                          <div className="h-full rounded-full bg-zinc-900 dark:bg-zinc-100" style={{ width: `${(p.quantitySold / maxQty) * 100}%` }} />
-                        </div>
-                        <span className="w-14 shrink-0 text-right text-xs font-medium">{p.quantitySold} đã bán</span>
-                      </div>
-                    ));
-                  })()}
-                </div>
-                <div className="mt-4 overflow-x-auto">
-                  <Table>
-                    <thead>
-                      <tr>
-                        <TH>#</TH>
-                        <TH>Sản phẩm</TH>
-                        <TH>Đã bán</TH>
-                        <TH>Doanh thu</TH>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.topProducts.map((p, i) => (
-                        <tr key={p.productId}>
-                          <TD>{i + 1}</TD>
-                          <TD className="font-medium">{p.productName}</TD>
-                          <TD>{fmtNumber(p.quantitySold)}</TD>
-                          <TD className="font-medium">{fmtPrice(p.revenue)}</TD>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </Table>
-                </div>
-              </>
+              <div className="mt-4"><ProductRevenueChart data={data.topProducts} /></div>
             )}
           </Card>
-        </>
+        </div>
       )}
     </div>
+  );
+}
+
+export default function SellerAnalyticsPage() {
+  return (
+    <FinancePasswordGate>
+      <RevenueReport />
+    </FinancePasswordGate>
   );
 }

@@ -19,6 +19,7 @@ export interface UseLivestreamState {
   socket: LiveSocket | null;
   connected: boolean;
   error: string | null;
+  status: 'LIVE' | 'ENDED' | null;
   viewerCount: number | null;
   likeCount: number | null;
   /** Legacy singular pin (first of the pinned set) — kept for old consumers. */
@@ -63,6 +64,8 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
   const socketRef = useRef<LiveSocket | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<'LIVE' | 'ENDED' | null>(null);
+  const statusRef = useRef<'LIVE' | 'ENDED' | null>(null);
   const [viewerCount, setViewerCount] = useState<number | null>(null);
   const [likeCount, setLikeCount] = useState<number | null>(null);
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
@@ -74,6 +77,8 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
   const enabled = activeLivestreamId != null;
 
   const resetRoomState = useCallback(() => {
+    statusRef.current = null;
+    setStatus(null);
     setViewerCount(null);
     setLikeCount(null);
     setPinnedProductId(null);
@@ -88,6 +93,18 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     if (!isRecord(ack)) {
       setError('Phản hồi realtime không hợp lệ.');
       return;
+    }
+    // Drop late acks for a room the hook has already left.
+    if (typeof ack.livestreamId === 'string' && ack.livestreamId !== currentRoomRef.current) {
+      return;
+    }
+    // A join ack can race an ENDED broadcast. The terminal state wins.
+    if (statusRef.current === 'ENDED' && ack.status !== 'ENDED') {
+      return;
+    }
+    if (ack.status === 'LIVE' || ack.status === 'ENDED') {
+      statusRef.current = ack.status;
+      setStatus(ack.status);
     }
     setViewerCount(typeof ack.viewerCount === 'number' ? ack.viewerCount : null);
     setLikeCount(typeof ack.likeCount === 'number' ? ack.likeCount : null);
@@ -141,6 +158,23 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
         setLikeCount(payload.likeCount);
       }
     };
+    const onStatusChanged = (payload: unknown) => {
+      if (!isRecord(payload) || payload.livestreamId !== currentRoomRef.current) return;
+      if (payload.status !== 'LIVE' && payload.status !== 'ENDED') return;
+      if (statusRef.current === 'ENDED' && payload.status === 'LIVE') return;
+      statusRef.current = payload.status;
+      setStatus(payload.status);
+      const roomId = currentRoomRef.current;
+      if (roomId == null) return;
+      if (payload.status === 'LIVE') {
+        // Upgrade a scheduled status watcher into counted LIVE presence.
+        liveSocket.emit('live:join', { livestreamId: roomId }, applyJoinAck);
+      } else {
+        // Preserve the ENDED state while removing viewer presence/server room.
+        liveSocket.emit('live:leave', { livestreamId: roomId });
+        setViewerCount(null);
+      }
+    };
     const onCommentNew = (payload: unknown) => {
       if (isLiveComment(payload) && payload.livestreamId === currentRoomRef.current) {
         setComments((prev) => [...prev, payload]);
@@ -192,6 +226,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     liveSocket.on('connect_error', onConnectError);
     liveSocket.on('live:viewer-count', onViewerCount);
     liveSocket.on('live:like-update', onLikeUpdate);
+    liveSocket.on('live:status-changed', onStatusChanged);
     liveSocket.on('live:comment-new', onCommentNew);
     liveSocket.on('live:product-pinned', onPinned);
     liveSocket.on('live:product-unpinned', onUnpinned);
@@ -204,6 +239,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
       liveSocket.off('connect_error', onConnectError);
       liveSocket.off('live:viewer-count', onViewerCount);
       liveSocket.off('live:like-update', onLikeUpdate);
+      liveSocket.off('live:status-changed', onStatusChanged);
       liveSocket.off('live:comment-new', onCommentNew);
       liveSocket.off('live:product-pinned', onPinned);
       liveSocket.off('live:product-unpinned', onUnpinned);
@@ -260,6 +296,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     socket,
     connected,
     error,
+    status,
     viewerCount,
     likeCount,
     pinnedProductId,

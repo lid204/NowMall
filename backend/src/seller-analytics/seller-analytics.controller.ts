@@ -14,11 +14,6 @@ export class SellerAnalyticsController {
 
   @Get()
   get(@CurrentUser() user: AuthUserPayload, @Query() query: AnalyticsQueryDto) {
-    query.validate();
-    return this.analyticsService.get(user.userId, {
-      period: query.period,
-      from: query.from,
-      to: query.to,
-    });
+    return this.analyticsService.get(user.userId, { period: query.period });
   }
 }

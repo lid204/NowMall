@@ -46,11 +46,12 @@ const TAB_TO_STATUSES: Record<TabKey, string[] | null> = {
 const PAGE_SIZE = 10;
 const GROUP_FETCH_LIMIT = 100;
 
-type Action = "approve" | "reject" | "received" | "confirmReceived";
+type Action = "approve" | "reject" | "cancel" | "received" | "confirmReceived";
 
 const ACTION_LABEL: Record<Action, string> = {
   approve: "Duyệt",
   reject: "Từ chối",
+  cancel: "Hủy yêu cầu",
   received: "Xác nhận đã nhận hàng",
   confirmReceived: "Xác nhận đã nhận lại hàng",
 };
@@ -205,7 +206,10 @@ export default function SellerReturnsPage() {
                     <ReturnStatusBadge status={r.status} />
                   </div>
 
-                  {(r.status === "REQUESTED" || (r.status as string) === "PENDING" || r.status === "APPROVED") && (
+                  {(r.status === "REQUESTED" ||
+                    (r.status as string) === "PENDING" ||
+                    r.status === "APPROVED" ||
+                    r.status === "RETURNING") && (
                     <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
                       {(r.status === "REQUESTED" || (r.status as string) === "PENDING") && (
                         <>
@@ -225,17 +229,35 @@ export default function SellerReturnsPage() {
                           >
                             Từ chối
                           </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            loading={busyId === r.id && pendingAction?.action === "cancel"}
+                            onClick={() => setPendingAction({ id: r.id, action: "cancel" })}
+                          >
+                            Hủy yêu cầu
+                          </Button>
                         </>
                       )}
                       {r.status === "APPROVED" && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          loading={busyId === r.id && pendingAction?.action === "received"}
-                          onClick={() => setPendingAction({ id: r.id, action: "received" })}
-                        >
-                          Đã nhận hàng trả
-                        </Button>
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={busyId === r.id && pendingAction?.action === "received"}
+                            onClick={() => setPendingAction({ id: r.id, action: "received" })}
+                          >
+                            Đã nhận hàng trả
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            loading={busyId === r.id && pendingAction?.action === "cancel"}
+                            onClick={() => setPendingAction({ id: r.id, action: "cancel" })}
+                          >
+                            Hủy yêu cầu
+                          </Button>
+                        </>
                       )}
                       {r.status === "RETURNING" && (
                         <Button
@@ -265,13 +287,15 @@ export default function SellerReturnsPage() {
           pendingAction?.action === "approve"
             ? "Sau khi duyệt, khách sẽ gửi trả hàng cho shop. Tiếp tục?"
             : pendingAction?.action === "reject"
-              ? "Yêu cầu trả hàng sẽ bị từ chối. Tiếp tục?"
-              : pendingAction?.action === "confirmReceived"
+              ? "Yêu cầu trả hàng sẽ bị từ chối và khách sẽ được thông báo. Tiếp tục?"
+              : pendingAction?.action === "cancel"
+                ? "Shop sẽ hủy yêu cầu trả hàng và khách sẽ được thông báo. Tiếp tục?"
+                : pendingAction?.action === "confirmReceived"
                 ? "Xác nhận đã nhận lại hàng — hệ thống sẽ hoàn tiền cho khách và trừ số tiền tạm giữ của shop. Tiếp tục?"
                 : "Xác nhận đã nhận lại hàng trả — yêu cầu sẽ chuyển sang bước hoàn tiền. Tiếp tục?"
         }
         confirmLabel={pendingAction != null ? ACTION_LABEL[pendingAction.action] : "Xác nhận"}
-        danger={pendingAction?.action === "reject"}
+        danger={pendingAction?.action === "reject" || pendingAction?.action === "cancel"}
         loading={busyId != null}
         onConfirm={() => void confirmMutate()}
         onCancel={() => setPendingAction(null)}

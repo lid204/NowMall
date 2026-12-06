@@ -5,6 +5,7 @@ import { LoginDto } from './dto/login.dto.js';
 import { LogoutDto } from './dto/logout.dto.js';
 import { RefreshDto } from './dto/refresh.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { VerifyPasswordDto } from './dto/verify-password.dto.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 
 @Controller('auth')
@@ -33,6 +34,16 @@ export class AuthController {
   @HttpCode(200)
   async logout(@Body() dto: LogoutDto) {
     return this.authService.logout(dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('verify-password')
+  @HttpCode(200)
+  async verifyPassword(
+    @CurrentUser() user: AuthUserPayload,
+    @Body() dto: VerifyPasswordDto,
+  ) {
+    return this.authService.verifyPassword(user.userId, dto.password);
   }
 
   @UseGuards(JwtAuthGuard)

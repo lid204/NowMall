@@ -1,8 +1,10 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useMemo, useState } from "react";
-import { sellerOrdersApi, type Order, type OrderStatus, type Paged } from "../../../lib/api";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { paymentsApi, sellerOrdersApi, type Order, type OrderStatus, type Paged } from "../../../lib/api";
+import { estimatedDeliveryMinDate, localDateEndOfDayIso, toLocalDateInputValue } from "../../../lib/date-input";
 import { errMsg, fmtDateTime, fmtPrice, ORDER_STATUS_LABELS, statusLabel } from "../../../lib/format";
 import {
   Button,
@@ -55,7 +57,9 @@ const NEXT_STATUS: Record<string, OrderStatus[]> = {
 const PAGE_SIZE = 10;
 const GROUP_FETCH_LIMIT = 100; // tab gộp nhiều status: tải 1 lần rồi lọc client-side
 
-export default function SellerOrdersPage() {
+function SellerOrdersContent() {
+  const searchParams = useSearchParams();
+  const orderIdFromQuery = searchParams.get("orderId");
   const { push } = useToast();
   const [orders, setOrders] = useState<Paged<Order> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,10 +73,21 @@ export default function SellerOrdersPage() {
   const [detail, setDetail] = useState<Order | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const autoOpenedOrderId = useRef<string | null>(null);
 
   // Thông tin vận chuyển nhập tay kèm theo chuyển trạng thái sang SHIPPING.
   const [trackingOpenFor, setTrackingOpenFor] = useState<string | null>(null);
   const [tracking, setTracking] = useState({ carrierName: "", trackingCode: "", estimatedDelivery: "" });
+
+  const trackingSource =
+    trackingOpenFor == null
+      ? null
+      : detailId === trackingOpenFor
+        ? detail
+        : orders?.data.find((o) => o.id === trackingOpenFor) ?? null;
+  const trackingMinDate = estimatedDeliveryMinDate(
+    (trackingSource as (Order & { packedAt?: string | null }) | null)?.packedAt,
+  );
 
   const statuses = TAB_TO_STATUSES[tab];
 
@@ -129,7 +144,7 @@ export default function SellerOrdersPage() {
 
   const tabItems = useMemo(() => TAB_ORDER.map((k) => ({ key: k, label: TAB_LABELS[k] })), []);
 
-  const openDetail = async (id: string) => {
+  const openDetail = useCallback(async (id: string) => {
     setDetailId(id);
     setDetail(null);
     setDetailError(null);
@@ -140,12 +155,52 @@ export default function SellerOrdersPage() {
       setTracking({
         carrierName: d.carrierName ?? "",
         trackingCode: d.trackingCode ?? "",
-        estimatedDelivery: d.estimatedDelivery?.slice(0, 10) ?? "",
+        estimatedDelivery: toLocalDateInputValue(d.estimatedDelivery),
       });
     } catch (err: unknown) {
       setDetailError(errMsg(err, "Không tải được chi tiết đơn hàng."));
     } finally {
       setDetailLoading(false);
+    }
+  }, []);
+
+  // Deep link from notifications: /seller/orders?orderId=... opens the detail modal.
+  useEffect(() => {
+    const id = orderIdFromQuery?.trim();
+    if (loading || orders == null || id == null || id === "" || autoOpenedOrderId.current === id) return;
+    autoOpenedOrderId.current = id;
+    void openDetail(id);
+  }, [loading, orders, orderIdFromQuery, openDetail]);
+
+  const devActivateEscrow = async () => {
+    if (detail == null) return;
+    setBusyId(detail.id);
+    try {
+      if (detail.payment?.status === "SUCCESS") {
+        // Historical SUCCESS order: repair only this seller-owned order's
+        // missing finance ledger / escrow hold, idempotently.
+        const updated = await sellerOrdersApi.devResyncEscrow(detail.id);
+        if (updated.escrowCreditedNow === true) {
+          push("success", "Đã ghi nhận tiền giam (escrow) vào ví. Xem thẻ “Đang giam (escrow)” trong Ví bán hàng.");
+        } else if (updated.escrowStatus === "HELD") {
+          push("info", "Tiền giam cho đơn này đã được ghi nhận trước đó — không ghi thêm.");
+        } else if (updated.escrowStatus === "LEGACY_CREDITED") {
+          push("info", "Đơn hàng cũ (trước escrow): tiền đã nằm trong Số dư khả dụng của ví.");
+        } else {
+          push("info", "Không có thay đổi — tiền giam chưa được ghi nhận, vui lòng thử lại.");
+        }
+      } else {
+        // PENDING (or unknown) payment: finalize through the payment flow so
+        // status SUCCESS, order creation, finance and escrow commit together.
+        await paymentsApi.devFinalize(detail.payment?.id || detail.id);
+        push("success", "Đã duyệt thanh toán và ghi nhận tiền giam (escrow) cho đơn hàng.");
+      }
+      await openDetail(detail.id);
+      setReloadKey((v) => v + 1);
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Duyệt/kích hoạt giam tiền thất bại."));
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -155,7 +210,7 @@ export default function SellerOrdersPage() {
       setTracking({
         carrierName: source?.carrierName ?? "",
         trackingCode: source?.trackingCode ?? "",
-        estimatedDelivery: source?.estimatedDelivery?.slice(0, 10) ?? "",
+        estimatedDelivery: toLocalDateInputValue(source?.estimatedDelivery),
       });
       setTrackingOpenFor(id);
       return;
@@ -164,13 +219,22 @@ export default function SellerOrdersPage() {
       push("error", "Vui lòng nhập đơn vị vận chuyển và mã vận đơn.");
       return;
     }
+    let estimatedDeliveryIso: string | undefined;
+    if (next === "SHIPPING" && tracking.estimatedDelivery !== "") {
+      try {
+        estimatedDeliveryIso = localDateEndOfDayIso(tracking.estimatedDelivery);
+      } catch {
+        push("error", "Ngày giao dự kiến không hợp lệ.");
+        return;
+      }
+    }
     setBusyId(id);
     try {
       const trackingPayload = next === "SHIPPING"
         ? {
             carrierName: tracking.carrierName.trim(),
             trackingCode: tracking.trackingCode.trim(),
-            ...(tracking.estimatedDelivery !== "" ? { estimatedDelivery: new Date(`${tracking.estimatedDelivery}T00:00:00`).toISOString() } : {}),
+            ...(estimatedDeliveryIso != null ? { estimatedDelivery: estimatedDeliveryIso } : {}),
           }
         : undefined;
       const updated = await sellerOrdersApi.updateStatus(id, next, trackingPayload);
@@ -289,6 +353,7 @@ export default function SellerOrdersPage() {
                       <Input
                         label="Ngày giao dự kiến"
                         type="date"
+                        min={trackingMinDate}
                         value={tracking.estimatedDelivery}
                         onChange={(e) => setTracking((v) => ({ ...v, estimatedDelivery: e.target.value }))}
                       />
@@ -323,7 +388,7 @@ export default function SellerOrdersPage() {
         }}
         title="Chi tiết đơn hàng"
         footer={
-          detail != null && (NEXT_STATUS[detail.status] ?? []).length > 0 ? (
+          detail != null ? (
             <>
               <Button
                 variant="outline"
@@ -333,6 +398,21 @@ export default function SellerOrdersPage() {
               >
                 Đóng
               </Button>
+              {[
+                "PENDING",
+                "PREPARING",
+                "PROCESSING",
+                "CHỜ XỬ LÝ",
+              ].includes(String(detail?.status || "").toUpperCase()) && (
+                <Button
+                  className="bg-purple-600 hover:bg-purple-700 text-white font-medium px-4 py-2 rounded-lg"
+                  size="sm"
+                  loading={busyId === detail.id}
+                  onClick={() => void devActivateEscrow()}
+                >
+                  [Dev] Duyệt / Kích hoạt giam tiền
+                </Button>
+              )}
               {(NEXT_STATUS[detail.status] ?? []).map((next) =>
                 next === "CANCELLED" ? (
                   <Button
@@ -371,6 +451,17 @@ export default function SellerOrdersPage() {
               Khách: {detail.user?.fullName ?? detail.user?.email ?? detail.userId} · {fmtDateTime(detail.createdAt)}
             </p>
 
+            {detail.payment != null && (
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-sm dark:border-zinc-800 dark:bg-zinc-900">
+                <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                  Thanh toán online qua {detail.payment.paymentMethod}
+                </p>
+                <p className="mt-1 text-xs text-zinc-500">
+                  {fmtPrice(detail.payment.amount)} · {fmtDateTime(detail.payment.createdAt)} · Trạng thái: {detail.payment.status}
+                </p>
+              </div>
+            )}
+
             {detail.carrierName != null && detail.trackingCode != null && (
               <div className="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
                 <p><span className="font-medium">Vận chuyển:</span> {detail.carrierName}</p>
@@ -385,7 +476,7 @@ export default function SellerOrdersPage() {
               <div className="grid gap-3 rounded-lg border border-zinc-200 p-3 sm:grid-cols-3 dark:border-zinc-800">
                 <Input label="Đơn vị vận chuyển" value={tracking.carrierName} onChange={(e) => setTracking((v) => ({ ...v, carrierName: e.target.value }))} required />
                 <Input label="Mã vận đơn" value={tracking.trackingCode} onChange={(e) => setTracking((v) => ({ ...v, trackingCode: e.target.value }))} required />
-                <Input label="Ngày giao dự kiến" type="date" value={tracking.estimatedDelivery} onChange={(e) => setTracking((v) => ({ ...v, estimatedDelivery: e.target.value }))} />
+                <Input label="Ngày giao dự kiến" type="date" min={trackingMinDate} value={tracking.estimatedDelivery} onChange={(e) => setTracking((v) => ({ ...v, estimatedDelivery: e.target.value }))} />
                 <div className="flex gap-2 sm:col-span-3">
                   <Button size="sm" loading={busyId === detail.id} onClick={() => void updateStatus(detail.id, "SHIPPING")}>Xác nhận giao hàng</Button>
                   <Button size="sm" variant="outline" onClick={() => setTrackingOpenFor(null)}>Hủy</Button>
@@ -437,5 +528,13 @@ export default function SellerOrdersPage() {
         )}
       </Modal>
     </div>
+  );
+}
+
+export default function SellerOrdersPage() {
+  return (
+    <Suspense fallback={<LoadingState label="Đang tải đơn hàng..." />}>
+      <SellerOrdersContent />
+    </Suspense>
   );
 }

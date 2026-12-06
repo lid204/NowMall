@@ -16,7 +16,6 @@ const COLS: { title: string; links: { label: string; href: string }[] }[] = [
     title: "Tài khoản",
     links: [
       { label: "Đơn hàng", href: "/orders" },
-      { label: "Đánh giá của tôi", href: "/reviews/me" },
       { label: "Trả hàng", href: "/returns/me" },
       { label: "Tài khoản", href: "/account" },
     ],

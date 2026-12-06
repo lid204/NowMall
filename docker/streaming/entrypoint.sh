@@ -14,6 +14,15 @@ TARGET=/etc/nginx/nginx.conf
 
 mkdir -p /var/lib/nginx/hls /var/log/nginx
 
+# A container restart terminates every RTMP publisher, so no active playlist
+# can survive it. Clear stale manifests/segments before nginx starts while
+# preserving a bind-mounted .gitkeep placeholder.
+for entry in /var/lib/nginx/hls/* /var/lib/nginx/hls/.[!.]*; do
+  [ -e "$entry" ] || continue
+  [ "$(basename "$entry")" = ".gitkeep" ] && continue
+  rm -rf "$entry"
+done
+
 AUTH_URL="${RTMP_PUBLISH_AUTH_URL:-}"
 
 if [ -n "$AUTH_URL" ]; then

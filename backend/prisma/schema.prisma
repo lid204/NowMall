@@ -125,6 +125,9 @@ model User {
   createdLivestreams Livestream[]        @relation("LivestreamCreator")
   livestreamComments LivestreamComment[]
   livestreamLikes    LivestreamLike[]
+  livestreamReports  LivestreamReport[]
+  notifications      Notification[]
+  notificationReads  NotificationRead[]
   addresses          UserAddress[]
 
   @@map("users")
@@ -593,6 +596,23 @@ enum LivestreamType {
   SUPER
 }
 
+enum LivestreamReportStatus {
+  PENDING
+  RESOLVED
+  DISMISSED
+}
+
+enum NotificationType {
+  ORDER
+  PROMO
+  SYSTEM
+}
+
+enum NotificationAudience {
+  ALL
+  BUYER_AND_SELLER
+}
+
 model Livestream {
   id          String              @id @default(cuid()) @db.VarChar(50)
   type        LivestreamType      @default(SHOP)
@@ -611,6 +631,7 @@ model Livestream {
   comments    LivestreamComment[]
   likes       LivestreamLike[]
   products    LivestreamProduct[]
+  reports     LivestreamReport[]
 
   @@index([shopId, status])
   @@index([status])
@@ -662,6 +683,55 @@ model LivestreamProduct {
   @@unique([livestreamId, productId])
   @@index([livestreamId])
   @@map("livestream_products")
+}
+
+model LivestreamReport {
+  id           String                 @id @default(cuid()) @db.VarChar(50)
+  livestreamId String                 @db.VarChar(50)
+  livestream   Livestream             @relation(fields: [livestreamId], references: [id], onDelete: Cascade)
+  reporterId   String                 @db.VarChar(50)
+  reporter     User                   @relation(fields: [reporterId], references: [id], onDelete: Restrict)
+  reason       String                 @db.VarChar(50)
+  description  String?                @db.VarChar(1000)
+  status       LivestreamReportStatus @default(PENDING)
+  createdAt    DateTime               @default(now())
+
+  @@index([status, createdAt])
+  @@index([livestreamId])
+  @@index([reporterId])
+  @@map("livestream_reports")
+}
+
+model Notification {
+  id        String               @id @default(cuid()) @db.VarChar(50)
+  userId    String?              @db.VarChar(50)
+  user      User?                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  audience  NotificationAudience @default(ALL)
+  title     String               @db.VarChar(200)
+  message   String               @db.VarChar(1000)
+  link      String               @db.VarChar(500)
+  isRead    Boolean              @default(false)
+  createdAt DateTime             @default(now())
+  reads     NotificationRead[]
+
+  @@index([userId, isRead, createdAt])
+  @@index([type, createdAt])
+  @@index([type, audience, createdAt])
+  @@map("notifications")
+}
+
+model NotificationRead {
+  id             String       @id @default(cuid()) @db.VarChar(50)
+  notificationId String       @db.VarChar(50)
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String       @db.VarChar(50)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@unique([notificationId, userId])
+  @@index([userId, createdAt])
+  @@map("notification_reads")
 }
 
 model Wallet {

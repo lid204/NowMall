@@ -8,11 +8,12 @@ config({ path: resolve(process.cwd(), '../.env'), override: false });
 const { NestFactory } = await import('@nestjs/core');
 const { AppModule } = await import('./app.module.js');
 const { ValidationPipe } = await import('@nestjs/common');
+const { resolveCorsOrigins } = await import('./config/cors-origin.js');
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.enableCors({
-    origin: ['http://localhost:3000', 'http://127.0.0.1:3000'],
+    origin: resolveCorsOrigins(),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   });

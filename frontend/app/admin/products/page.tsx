@@ -2,7 +2,7 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { adminApi, catalogApi, type Category, type Product } from "../../../lib/api";
 import { errMsg, fmtPrice, PRODUCT_STATUS_LABELS } from "../../../lib/format";
 import {
@@ -42,10 +42,11 @@ export default function AdminProductsPage() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
-  const [appliedSearch, setAppliedSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [actingId, setActingId] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
 
   const LIMIT = 20;
 
@@ -56,39 +57,46 @@ export default function AdminProductsPage() {
       .catch(() => setCategories([]));
   }, []);
 
+  // Tìm kiếm trực tiếp sau 300ms; mỗi lần từ khóa thay đổi quay về trang đầu.
   useEffect(() => {
+    // Invalidate any in-flight query immediately, before the next debounced request starts.
+    requestIdRef.current += 1;
+    const trimmed = search.trim();
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current;
     let cancelled = false;
     setLoading(true);
     setError(null);
     void adminApi
       .products({
         status: status || undefined,
-        search: appliedSearch || undefined,
+        search: debouncedSearch || undefined,
         page,
         limit: LIMIT,
       })
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || requestId !== requestIdRef.current) return;
         setProducts(res.data);
         setTotal(res.meta.total);
         setTotalPages(res.meta.totalPages);
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || requestId !== requestIdRef.current) return;
         setError(errMsg(err, "Không thể tải danh sách sản phẩm"));
         setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [status, page, refresh, appliedSearch]);
-
-  const doSearch = () => {
-    setPage(1);
-    setAppliedSearch(search.trim());
-    setRefresh((v) => v + 1);
-  };
+  }, [status, page, refresh, debouncedSearch]);
 
   const changeStatus = async (id: string, st: string) => {
     setActingId(id);
@@ -121,9 +129,6 @@ export default function AdminProductsPage() {
               placeholder="Tên sản phẩm..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") doSearch();
-              }}
             />
           </div>
           <div className="w-44">
@@ -134,9 +139,6 @@ export default function AdminProductsPage() {
               <option value="INACTIVE">Tạm tắt</option>
             </Select>
           </div>
-          <Button size="md" onClick={doSearch} className="shrink-0">
-            Lọc
-          </Button>
         </div>
         {categories.length > 0 && (
           <p className="mt-2 text-xs text-zinc-500">

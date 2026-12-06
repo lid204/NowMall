@@ -6,9 +6,12 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { RealtimeError } from '../realtime/realtime-error.js';
 import { REDIS_STREAM_TTL_SECONDS } from '../realtime/realtime.constants.js';
+import { LivestreamStatusPublisher } from '../realtime/livestream-status.publisher.js';
 import { RedisService } from '../realtime/redis.service.js';
+import { UserEventsPublisher } from '../user-events/user-events.publisher.js';
 import type { CreateLivestreamDto } from './dto/create-livestream.dto.js';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
@@ -35,6 +38,9 @@ export class LivestreamsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
+    private readonly userEvents: UserEventsPublisher,
+    private readonly statusPublisher: LivestreamStatusPublisher,
   ) {}
 
   // ── queries ──────────────────────────────────────────────────────────
@@ -125,24 +131,61 @@ export class LivestreamsService {
     // Ownership is enforced by the controller layer (requireShopByOwnerId / role check).
     // This service does not re-check it — keeps the invariant in one place.
     void actorUserId;
-    const updated = await this.prisma.livestream.update({
-      where: { id },
-      data: { status: 'LIVE', startedAt: new Date() },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.livestream.updateMany({
+        where: { id, status: 'SCHEDULED' },
+        data: { status: 'LIVE', startedAt: new Date() },
+      });
+      if (changed.count !== 1) {
+        throw new UnprocessableEntityException('Cannot start livestream because its status changed.');
+      }
+      const live = await tx.livestream.findUniqueOrThrow({ where: { id } });
+      const notification = await this.notifications.createGlobalPromo(
+        'Livestream vừa bắt đầu',
+        live.title,
+        `/livestreams/${id}`,
+        tx,
+        'BUYER_AND_SELLER',
+      );
+      return { live, notification };
     });
+    this.userEvents.publishRoleNotification(
+      ['USER', 'SELLER'],
+      this.userEvents.notificationEvent(updated.notification),
+    );
     await this.redis.setRoomState(id, { status: 'LIVE' });
-    return updated;
+    // Post-commit, best-effort: sockets must never roll back durable state.
+    this.statusPublisher.publish({
+      livestreamId: id,
+      status: 'LIVE',
+      startedAt: updated.live.startedAt?.toISOString() ?? null,
+      endedAt: null,
+    });
+    return updated.live;
   }
 
   async endLivestream(id: string, actorUserId: string) {
     const stream = await this.requireLivestream(id);
     assertTransition(stream.status, 'ENDED', 'end');
     void actorUserId;
-    const updated = await this.prisma.livestream.update({
-      where: { id },
-      data: { status: 'ENDED', endedAt: new Date() },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.livestream.updateMany({
+        where: { id, status: 'LIVE' },
+        data: { status: 'ENDED', endedAt: new Date() },
+      });
+      if (changed.count !== 1) {
+        throw new UnprocessableEntityException('Cannot end livestream because its status changed.');
+      }
+      return tx.livestream.findUniqueOrThrow({ where: { id } });
     });
     await this.redis.setRoomState(id, { status: 'ENDED' });
     await this.redis.expireStreamKeys(id, REDIS_STREAM_TTL_SECONDS);
+    this.statusPublisher.publish({
+      livestreamId: id,
+      status: 'ENDED',
+      startedAt: updated.startedAt?.toISOString() ?? null,
+      endedAt: updated.endedAt?.toISOString() ?? null,
+    });
     return updated;
   }
 

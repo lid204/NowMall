@@ -78,6 +78,7 @@ export function PinnedProductBuy({
       router.replace("/login");
       return;
     }
+    if (user.role !== "USER") return;
     if (reason != null) return;
     const n = Number.isInteger(qty) && qty >= 1 ? Math.min(qty, maxQty) : 1;
     setAdding(true);
@@ -132,6 +133,22 @@ export function PinnedProductBuy({
         </div>
       </div>
 
+      {!authLoading && user != null && user.role !== "USER" ? (
+        <div className="mt-3 rounded-lg border border-zinc-200 bg-white/70 p-3 text-sm dark:border-zinc-800 dark:bg-zinc-950/70">
+          <p className="text-zinc-600 dark:text-zinc-400">
+            Mua hàng chỉ dành cho tài khoản người mua.
+          </p>
+          <LinkButton
+            href={user.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"}
+            variant="outline"
+            size="sm"
+            className="mt-2 w-full"
+          >
+            {user.role === "SELLER" ? "Vào khu vực bán hàng" : "Vào khu vực quản trị"}
+          </LinkButton>
+        </div>
+      ) : (
+        <>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5">
           <button
@@ -197,6 +214,8 @@ export function PinnedProductBuy({
         <div className="mt-3">
           <Alert tone={feedback.kind === "success" ? "success" : "error"}>{feedback.text}</Alert>
         </div>
+      )}
+        </>
       )}
 
       <p className="mt-2 text-[11px] text-zinc-500">

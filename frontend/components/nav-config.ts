@@ -12,25 +12,31 @@ export interface NavGroup {
 }
 
 export const SELLER_NAV: NavGroup[] = [
-  { items: [{ href: "/seller/dashboard", label: "Dashboard" }] },
   {
-    title: "Cửa hàng",
+    title: "TỔNG QUAN",
+    items: [{ href: "/seller/dashboard", label: "Dashboard" }],
+  },
+  {
+    title: "QUẢN LÝ BÁN HÀNG",
     items: [
       { href: "/seller/products", label: "Sản phẩm" },
       { href: "/seller/inventory", label: "Kho hàng" },
-      { href: "/seller/reviews", label: "Đánh giá" },
+      { href: "/seller/orders", label: "Đơn hàng" },
+      { href: "/seller/returns", label: "Trả hàng" },
+      { href: "/seller/livestreams", label: "Livestream" },
     ],
   },
   {
-    title: "Đơn hàng",
+    title: "TÀI CHÍNH & DOANH THU",
     items: [
-      { href: "/seller/orders", label: "Đơn hàng" },
-      { href: "/seller/returns", label: "Trả hàng" },
+      { href: "/seller/analytics", label: "Báo cáo doanh thu" },
+      { href: "/seller/wallet", label: "Ví bán hàng" },
     ],
   },
-  { title: "Livestream", items: [{ href: "/seller/livestreams", label: "Livestream" }] },
-  { title: "Phân tích", items: [{ href: "/seller/analytics", label: "Phân tích" }, { href: "/seller/wallet", label: "Ví bán hàng" }] },
-  { title: "Cài đặt", items: [{ href: "/seller/shop", label: "Thông tin shop" }] },
+  {
+    title: "CÀI ĐẶT",
+    items: [{ href: "/seller/shop", label: "Thông tin shop" }],
+  },
 ];
 
 export const ADMIN_NAV: NavGroup[] = [
@@ -42,7 +48,6 @@ export const ADMIN_NAV: NavGroup[] = [
       { href: "/admin/shops", label: "Cửa hàng" },
       { href: "/admin/orders", label: "Đơn hàng" },
       { href: "/admin/returns", label: "Trả hàng & Hoàn tiền" },
-      { href: "/admin/inventory", label: "Kho hàng" },
     ],
   },
   {

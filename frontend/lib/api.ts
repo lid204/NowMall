@@ -267,6 +267,12 @@ export const authApi = {
 
   me: (accessToken: string) =>
       request<AuthUser>("/auth/me", { method: "GET" }, accessToken),
+
+  verifyPassword: (password: string) =>
+    authed<{ verified: true }>("/auth/verify-password", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
 };
 
 export interface ProductQuery {
@@ -336,9 +342,13 @@ export const sellerApi = {
     authed<Inventory>(`/products/${productId}/inventory`, { method: 'PATCH', body: JSON.stringify({ quantity }) }),
 };
 
+export type AdminShop = Shop & {
+  owner: { id: string; fullName: string; email: string };
+};
+
 export const adminApi = {
-  shops: (status?: string) =>
-    authed<Shop[]>(`/admin/shops${status ? `?status=${status}` : ''}`),
+  shops: (params: { status?: string; search?: string; page?: number; limit?: number } = {}) =>
+    authed<Paged<AdminShop>>(`/admin/shops${toQuery(params as unknown as QueryParams)}`),
   shopById: (id: string) => authed<Shop>(`/admin/shops/${id}`),
   updateShopStatus: (id: string, status: string) =>
     authed<Shop>(`/admin/shops/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
@@ -496,6 +506,10 @@ export const paymentsApi = {
   get: (id: string) => authed<PaymentDetail>(`/payments/${id}`),
   cancel: (id: string) =>
     authed<Payment>(`/payments/${id}/cancel`, { method: 'PATCH', body: '{}' }),
+  // Manual finalization for a PENDING payment whose VNPAY IPN never arrived.
+  // Available in thesis production builds; backend ownership/state guards remain enforced.
+  devFinalize: (id: string) =>
+    authed<Payment>(`/payments/${id}/dev-finalize`, { method: 'POST', body: '{}' }),
   // Called by the payment/result page with the VNPAY query (no JWT — public verify)
   vnpayReturn: (query: Record<string, string | string[] | undefined>) =>
     request<Payment>(`/payments/vnpay/return${toQuery(query as unknown as QueryParams)}`),
@@ -518,6 +532,8 @@ export interface OrderItem {
   productName: string;
   unitPrice: string;
   quantity: number;
+  returnedQuantity: number;
+  returnableQuantity: number;
   subtotal: string;
   createdAt: string;
 }
@@ -529,6 +545,16 @@ export interface OrderStatusHistoryEntry {
   toStatus: OrderStatus;
   changedByUserId: string | null;
   createdAt: string;
+}
+
+export interface OrderReturnPolicy {
+  hasOpenReturn: boolean;
+  hasEffectiveReturn: boolean;
+  openReturnId: string | null;
+  canCreateReturn: boolean;
+  canComplete: boolean;
+  createReturnReason: string | null;
+  completeReason: string | null;
 }
 
 export interface Order {
@@ -545,14 +571,27 @@ export interface Order {
   carrierName: string | null;
   trackingCode: string | null;
   estimatedDelivery: string | null;
+  packedAt: string | null;
   deliveredAt: string | null;
   completedAt: string | null;
   createdAt: string;
   updatedAt: string;
   items?: OrderItem[];
   statusHistory?: OrderStatusHistoryEntry[];
+  returnPolicy?: OrderReturnPolicy;
   shop?: { id: string; name: string; slug: string } | null;
   user?: { id: string; fullName: string; email: string } | null;
+  payment?: {
+    id: string;
+    status: string;
+    paymentMethod: string;
+    amount: string;
+    createdAt: string;
+  } | null;
+  /** Per-order escrow state (seller detail only): HELD = credited to holdBalance, LEGACY_CREDITED = pre-escrow direct credit, NOT_CREDITED = never credited. */
+  escrowStatus?: "NOT_CREDITED" | "HELD" | "LEGACY_CREDITED";
+  /** True only when the current escrow repair request moved money into holdBalance. */
+  escrowCreditedNow?: boolean;
 }
 
 export const ordersApi = {
@@ -569,6 +608,9 @@ export const sellerOrdersApi = {
   list: (params: { status?: string; page?: number; limit?: number } = {}) =>
     authed<Paged<Order>>(`/seller/orders${toQuery(params as unknown as QueryParams)}`),
   get: (id: string) => authed<Order>(`/seller/orders/${id}`),
+  /** Thesis repair for an existing SUCCESS order whose escrow hold was never credited. */
+  devResyncEscrow: (id: string) =>
+    authed<Order>(`/seller/orders/${id}/dev-resync-escrow`, { method: "POST", body: "{}" }),
   updateStatus: (
     id: string,
     status: string,
@@ -619,25 +661,53 @@ export const adminOrdersApi = {
     }),
 };
 
-// ── Phase 6: seller analytics ───────────────────────────────────────
-export interface SellerAnalyticsResponse {
-  shop: { id: string; name: string; slug: string };
-  period: { from: string; to: string; preset: string };
-  revenue: { total: string; series?: { date: string; revenue: string }[] };
-  orders: { total: number; byStatus: Record<string, number> };
-  products: {
-    total: number;
-    inventory: {
-      totalQuantity: number;
-      lowStock: number;
-      lowStockItems: { productId: string; name: string; quantity: number }[];
-    };
-  };
-  topProducts: { productId: string; productName: string; quantitySold: number; revenue: string }[];
+// ── Phase 1B: seller operations + finance report ────────────────────
+export interface SellerDashboardBadges {
+  preparingOrders: number;
+  pendingReturns: number;
 }
 
+export interface SellerDashboardResponse {
+  shop: { id: string; name: string; slug: string };
+  kpis: {
+    preparingOrders: number;
+    shippingOrders: number;
+    lowStockProducts: number;
+    monthlyOrders: number;
+  };
+  dailyOrders: { date: string; orders: number }[];
+  ordersByStatus: Record<string, number>;
+  preparingOrders: {
+    id: string;
+    orderCode: string;
+    createdAt: string;
+    customerName: string;
+    itemCount: number;
+  }[];
+}
+
+export interface SellerAnalyticsResponse {
+  shop: { id: string; name: string; slug: string };
+  period: { from: string | null; to: string; preset: "7d" | "30d" | "all" };
+  totals: { gmv: string; platformFee: string; netRevenue: string };
+  dailyNetRevenue: { date: string; netRevenue: string }[];
+  topProducts: {
+    productId: string;
+    productName: string;
+    quantitySold: number;
+    revenue: string;
+  }[];
+}
+
+export type SellerAnalyticsPeriod = SellerAnalyticsResponse["period"]["preset"];
+
+export const sellerDashboardApi = {
+  get: () => authed<SellerDashboardResponse>("/seller/dashboard"),
+  badges: () => authed<SellerDashboardBadges>("/seller/dashboard/badges"),
+};
+
 export const sellerAnalyticsApi = {
-  get: (params: { period?: string; from?: string; to?: string } = {}) =>
+  get: (params: { period?: SellerAnalyticsPeriod } = {}) =>
     authed<SellerAnalyticsResponse>(`/seller/analytics${toQuery(params as unknown as QueryParams)}`),
 };
 
@@ -692,8 +762,110 @@ export interface OrderFinanceDetail {
   reconciliation: { sumTxnAmount: string };
 }
 
+export interface AdminDashboardOverview {
+  period: { preset: "7d" | "30d"; from: string; to: string };
+  kpis: {
+    gmv: string;
+    platformRevenue: string;
+    validOrders: number;
+    activeShops: number;
+  };
+  triage: {
+    pendingWithdrawals: number;
+    openReturns: number;
+    livestreamReports: number;
+  };
+  trend: { date: string; gmv: string; orders: number }[];
+}
+
+export type AdminUserRole = "BUYER" | "SELLER" | "ADMIN";
+export type AdminUserRoleFilter = "ALL" | AdminUserRole;
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: AdminUserRole;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  shop: { id: string; name: string; slug: string; status: "PENDING" | "ACTIVE" | "SUSPENDED" } | null;
+}
+
+export interface AdminUserRoleUpdate {
+  user: AdminUser;
+  provisioning: {
+    shopCreated: boolean;
+    walletCreated: boolean;
+    shop: AdminUser["shop"];
+  };
+}
+
+export type AdminReportsPeriod = "7d" | "30d" | "all";
+
+export interface AdminReportsResponse {
+  period: { preset: AdminReportsPeriod; from: string | null; to: string };
+  cashflow: {
+    gmv: string;
+    escrowBalance: string;
+    availableSellerBalance: string;
+    completedWithdrawals: string;
+    platformFee: string;
+  };
+  dailyCashflow: {
+    date: string;
+    gmv: string;
+    platformFee: string;
+    completedWithdrawals: string;
+  }[];
+  topProducts: {
+    productId: string;
+    productName: string;
+    shop: { id: string; name: string };
+    quantitySold: number;
+    revenue: string;
+  }[];
+  slowMovingProducts: {
+    productId: string;
+    productName: string;
+    shop: { id: string; name: string };
+    quantity: number;
+    reservedQuantity: number;
+    availableQuantity: number;
+  }[];
+}
+
+export interface AdminDashboardBadges {
+  pendingWithdrawals: number;
+  openReturns: number;
+  pendingLivestreamReports: number;
+}
+
 export const adminDashboardApi = {
   stats: () => authed<AdminDashboardStats>('/admin/dashboard/stats'),
+  overview: (params: { period?: "7d" | "30d" } = {}) =>
+    authed<AdminDashboardOverview>(`/admin/dashboard/overview${toQuery(params)}`),
+  badges: () => authed<AdminDashboardBadges>('/admin/dashboard/badges'),
+};
+
+export const adminUsersApi = {
+  list: (params: { search?: string; role?: AdminUserRoleFilter; page?: number; limit?: number } = {}) =>
+    authed<Paged<AdminUser>>(`/admin/users${toQuery(params)}`),
+  updateRole: (id: string, role: AdminUserRole) =>
+    authed<AdminUserRoleUpdate>(`/admin/users/${id}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  updateStatus: (id: string, isActive: boolean) =>
+    authed<{ user: AdminUser }>(`/admin/users/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ isActive }),
+    }),
+};
+
+export const adminReportsApi = {
+  get: (params: { period?: AdminReportsPeriod } = {}) =>
+    authed<AdminReportsResponse>(`/admin/reports${toQuery(params)}`),
 };
 
 export const adminFinanceApi = {
@@ -710,21 +882,7 @@ export const adminFinanceApi = {
   orderFinance: (id: string) => authed<OrderFinanceDetail>(`/admin/finance/orders/${id}`),
 };
 
-// ── Phase 8: reviews / returns / refunds ─────────────────────────────
-export interface Review {
-  id: string;
-  userId: string;
-  productId: string;
-  orderId: string;
-  orderItemId: string;
-  rating: number;
-  content: string | null;
-  createdAt: string;
-  product?: { id: string; name: string; slug: string } | null;
-  user?: { id: string; fullName: string } | null;
-  order?: { id: string; orderCode: string; status: string } | null;
-}
-
+// ── Phase 8: returns / refunds ───────────────────────────────────────
 export type ReturnStatus =
   | 'REQUESTED'
   | 'PENDING'
@@ -780,7 +938,14 @@ export interface ShopReturn {
   statusHistory?: ReturnHistoryEntry[];
   history?: ReturnHistoryEntry[];
   order?: { id: string; orderCode: string; status: string } | null;
-  shop?: { id: string; name: string; slug: string } | null;
+  shop?: {
+    id: string;
+    name: string;
+    slug: string;
+    /** Canonical return-destination fallback supplied by the backend. */
+    address?: string | null;
+    phone?: string | null;
+  } | null;
   user?: { id: string; fullName: string; email: string } | null;
   refund?: {
     id: string;
@@ -808,17 +973,6 @@ export interface Refund {
   order?: { id: string; orderCode: string; status: string } | null;
   return?: { id: string; status: string; reason: string } | null;
 }
-
-export const reviewsApi = {
-  create: (data: { productId: string; orderItemId: string; rating: number; content?: string }) =>
-    authed<Review>('/reviews', { method: 'POST', body: JSON.stringify(data) }),
-  my: (params: { page?: number; limit?: number } = {}) =>
-    authed<Paged<Review>>(`/reviews/my${toQuery(params as unknown as QueryParams)}`),
-  productReviews: (productId: string, params: { page?: number; limit?: number } = {}) =>
-    request<Paged<Review>>(`/reviews/product/${productId}${toQuery(params as unknown as QueryParams)}`),
-  productSummary: (productId: string) =>
-    request<{ average: string; count: number }>(`/reviews/product/${productId}/summary`),
-};
 
 export const returnsApi = {
   create: (data: {
@@ -848,6 +1002,8 @@ export const sellerReturnsApi = {
     authed<ShopReturn>(`/seller/returns/${id}/approve`, { method: 'PATCH', body: '{}' }),
   reject: (id: string) =>
     authed<ShopReturn>(`/seller/returns/${id}/reject`, { method: 'PATCH', body: '{}' }),
+  cancel: (id: string) =>
+    authed<ShopReturn>(`/seller/returns/${id}/cancel`, { method: 'PATCH', body: '{}' }),
   received: (id: string) =>
     authed<ShopReturn>(`/seller/returns/${id}/received`, { method: 'PATCH', body: '{}' }),
   confirmReceived: (id: string) =>
@@ -889,7 +1045,10 @@ export interface Livestream {
   shop?: { id: string; name: string; slug: string } | null;
   products?: { isPinned?: boolean; product: Product }[];
 }
-
+export const fiveStatsApi={
+  getScheduledCount:()=>request<{count:number}>("/five-stats/scheduled"),
+  getLiveCount:()=>request<{count:number}>("/five-stats"),
+ };
 export const livestreamsApi = {
   list: (params: { status?: string; type?: string; shopId?: string } = {}) =>
     request<Livestream[]>(`/livestreams${toQuery(params as unknown as QueryParams)}`),
@@ -916,13 +1075,16 @@ export const livestreamsApi = {
     ),
   adminCreateSuper: (data: { title: string; description?: string; scheduledAt?: string }) =>
     authed<Livestream>("/admin/livestreams/super", { method: "POST", body: JSON.stringify(data) }),
+
   adminAttachProduct: (livestreamId: string, productId: string) =>
     authed<{ id: string; productId: string; isPinned: boolean }>(
       `/admin/livestreams/${livestreamId}/products/${productId}`,
       { method: "POST", body: "{}" },
     ),
+
   adminStart: (id: string) =>
     authed<Livestream>(`/admin/livestreams/${id}/start`, { method: "PATCH", body: "{}" }),
+
   adminEnd: (id: string) =>
     authed<Livestream>(`/admin/livestreams/${id}/end`, { method: "PATCH", body: "{}" }),
 };
@@ -933,6 +1095,76 @@ export const adminLivestreamsApi = {
     authed<Livestream[]>(`/admin/livestreams${toQuery(params as unknown as QueryParams)}`),
   forceEnd: (id: string) =>
     authed<Livestream>(`/admin/livestreams/${id}/force-end`, { method: "PATCH", body: "{}" }),
+};
+
+export type LivestreamReportReason = "ADULT_OFFENSIVE" | "HATE_EXTREMISM" | "SCAM_PROHIBITED" | "OTHER";
+export type LivestreamReportStatus = "PENDING" | "RESOLVED" | "DISMISSED";
+
+export interface LivestreamReport {
+  id: string;
+  livestreamId: string;
+  reporterId: string;
+  reason: LivestreamReportReason;
+  description: string | null;
+  status: LivestreamReportStatus;
+  createdAt: string;
+  livestream?: {
+    id: string;
+    title: string;
+    status: LivestreamStatus;
+    shop: { id: string; name: string } | null;
+  };
+  reporter?: { email: string };
+}
+
+export const livestreamReportsApi = {
+  create: (livestreamId: string, data: { reason: LivestreamReportReason; description?: string }) =>
+    authed<LivestreamReport>(`/livestreams/${livestreamId}/reports`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  adminList: (status?: LivestreamReportStatus) =>
+    authed<LivestreamReport[]>(`/admin/livestream-reports${toQuery({ status })}`),
+  resolve: (id: string, action: "FORCE_END" | "DISMISS") =>
+    authed<LivestreamReport>(`/admin/livestream-reports/${id}/resolve`, {
+      method: "PATCH",
+      body: JSON.stringify({ action }),
+    }),
+};
+
+export type NotificationType = "ORDER" | "PROMO" | "SYSTEM";
+export interface AppNotification {
+  id: string;
+  userId: string | null;
+  type: NotificationType;
+  title: string;
+  message: string;
+  link: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export type NotificationScope = "ALL" | "ORDER" | "PROMO";
+export interface NotificationUnreadByScope {
+  all: number;
+  order: number;
+  promo: number;
+}
+export interface NotificationsResponse {
+  data: AppNotification[];
+  unreadCount: number;
+  unreadByScope: NotificationUnreadByScope;
+}
+
+export const notificationsApi = {
+  list: () => authed<NotificationsResponse>("/notifications"),
+  markRead: (id: string) =>
+    authed<AppNotification>(`/notifications/${id}/read`, { method: "PATCH", body: "{}" }),
+  markAllRead: (scope: NotificationScope = "ALL") =>
+    authed<{ unreadCount: number; unreadByScope: NotificationUnreadByScope }>(
+      `/notifications/read-all${toQuery({ scope })}`,
+      { method: "PATCH", body: "{}" },
+    ),
 };
 
 /** Phase 13 — RTMP→HLS streaming infrastructure (no migration, keys HMAC-derived). */

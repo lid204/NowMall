@@ -8,11 +8,11 @@ export class LivestreamsController {
 
   @Get()
   list(
-    @Query('status') status?: string,
-    @Query('type') type?: string,
-    @Query('shopId') shopId?: string,
-  ) {
-    return this.livestreams.listLivestreams({ status, type, shopId });
+    @Query('status')status?:string,
+    @Query('type')type?:string,
+    @Query('shopId')shopId?:string,
+  ){
+    return this.livestreams.listLivestreams({status,type,shopId})
   }
 
   @Get(':id')

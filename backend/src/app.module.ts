@@ -5,6 +5,7 @@ import { AppService } from './app.service.js';
 import { AdminDashboardModule } from './admin-dashboard/admin-dashboard.module.js';
 import { AddressesModule } from './addresses/addresses.module.js';
 import { AdminFinanceModule } from './admin-finance/admin-finance.module.js';
+import { AdminReportsModule } from './admin-reports/admin-reports.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CartModule } from './cart/cart.module.js';
 import { CategoriesModule } from './categories/categories.module.js';
@@ -27,6 +28,13 @@ import { ShopsModule } from './shops/shops.module.js';
 import { StreamingModule } from './streaming/streaming.module.js';
 import { UsersModule } from './users/users.module.js';
 import { WalletsModule } from './wallets/wallets.module.js';
+import { LivestreamReportsModule } from './livestream-reports/livestream-reports.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { PromotionsModule } from './promotions/promotions.module.js';
+import { FiveStatsModule } from './five-stats/five-stats.module.js';
+import { LivePracticeModule } from './live-practice/live-practice.module.js';
+import { RecentLivestreamModule } from './recent-livestream/recent-livestream.module.js';
+import { UserEventsModule } from './user-events/user-events.module.js';
 
 @Module({
   imports: [
@@ -48,14 +56,22 @@ import { WalletsModule } from './wallets/wallets.module.js';
     ShippingModule,
     FinanceModule,
     AdminFinanceModule,
+    AdminReportsModule,
     AdminDashboardModule,
     ReviewsModule,
     ReturnsModule,
     RefundsModule,
     LivestreamsModule,
+    LivestreamReportsModule,
+    NotificationsModule,
+    PromotionsModule,
     StreamingModule,
     RealtimeModule,
     WalletsModule,
+    FiveStatsModule,
+    LivePracticeModule,
+    RecentLivestreamModule,
+    UserEventsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

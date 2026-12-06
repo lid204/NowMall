@@ -24,15 +24,17 @@ function makeGateway() {
   const tokenService = {
     verifyAccessToken: vi.fn(() => ({ sub: 'u1', email: 'u@x', role: 'USER' })),
   };
+  const statusPublisher = { attach: vi.fn() };
   const gateway = new LivestreamGateway(
     realtime as never,
     redis as never,
     tokenService as unknown as TokenService,
+    statusPublisher as never,
   );
   const emit = vi.fn();
   const to = vi.fn(() => ({ emit }));
   (gateway as unknown as { server: unknown }).server = { to };
-  return { gateway, realtime, redis, tokenService, emit, to };
+  return { gateway, realtime, redis, tokenService, statusPublisher, emit, to };
 }
 
 function makeClient() {
@@ -97,10 +99,18 @@ describe('LivestreamGateway (room lifecycle)', () => {
   it('join: enters room, tracks conn, broadcasts viewer-count to room', async () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
-    g.realtime.joinRoom.mockResolvedValue({ viewerCount: 1, likeCount: 0, pinnedProductId: 'p9' });
+    g.realtime.joinRoom.mockResolvedValue({
+      status: 'LIVE',
+      watching: true,
+      viewerCount: 1,
+      likeCount: 0,
+      pinnedProductId: 'p9',
+      pinnedProductIds: ['p9'],
+    });
     const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
     expect(client.join).toHaveBeenCalledWith('live:ls1');
     expect(client.data.livestreamId).toBe('ls1');
+    expect(client.data.presence).toBe(true);
     expect(g.realtime.joinRoom).toHaveBeenCalledWith('ls1', 'u1', 'sock1');
     expect(g.redis.trackConnection).toHaveBeenCalledWith('sock1', 'u1', 'ls1');
     expect(g.to).toHaveBeenCalledWith('live:ls1');
@@ -108,35 +118,104 @@ describe('LivestreamGateway (room lifecycle)', () => {
       livestreamId: 'ls1',
       viewerCount: 1,
     });
-    expect(ack).toEqual({ viewerCount: 1, likeCount: 0, pinnedProductId: 'p9' });
+    expect(ack).toEqual({
+      livestreamId: 'ls1',
+      status: 'LIVE',
+      watching: true,
+      viewerCount: 1,
+      likeCount: 0,
+      pinnedProductId: 'p9',
+      pinnedProductIds: ['p9'],
+    });
   });
 
   it('join second room → leaves first (one socket max one room)', async () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
     client.data.livestreamId = 'ls1';
+    client.data.presence = true;
     g.realtime.leaveRoom.mockResolvedValue(0);
-    g.realtime.joinRoom.mockResolvedValue({ viewerCount: 1, likeCount: 0 });
+    g.realtime.joinRoom.mockResolvedValue({
+      status: 'LIVE',
+      watching: true,
+      viewerCount: 1,
+      likeCount: 0,
+      pinnedProductId: null,
+      pinnedProductIds: [],
+    });
     await g.gateway.onJoin(client as never, { livestreamId: 'ls2' });
     expect(client.leave).toHaveBeenCalledWith('live:ls1');
     expect(client.join).toHaveBeenCalledWith('live:ls2');
     expect(client.data.livestreamId).toBe('ls2');
   });
 
-  it('SCHEDULED join rejection propagates as NOT_LIVE (no room entry)', async () => {
+  it('SCHEDULED join watches the room without presence or viewer-count', async () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
-    g.realtime.joinRoom.mockRejectedValue(new RealtimeError('NOT_LIVE', 'not live'));
-    await expect(g.gateway.onJoin(client as never, { livestreamId: 'ls1' })).rejects.toMatchObject({
-      code: 'NOT_LIVE',
+    g.realtime.joinRoom.mockResolvedValue({
+      status: 'SCHEDULED',
+      watching: false,
+      viewerCount: null,
+      likeCount: null,
+      pinnedProductId: null,
+      pinnedProductIds: [],
     });
+    const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
+    expect(client.join).toHaveBeenCalledWith('live:ls1');
+    expect(client.data.livestreamId).toBe('ls1');
+    expect(client.data.presence).toBe(false);
+    expect(g.redis.trackConnection).not.toHaveBeenCalled();
+    expect(g.emit).not.toHaveBeenCalledWith('live:viewer-count', expect.anything());
+    expect(ack).toEqual({
+      livestreamId: 'ls1',
+      status: 'SCHEDULED',
+      watching: false,
+      viewerCount: null,
+      likeCount: null,
+      pinnedProductId: null,
+      pinnedProductIds: [],
+    });
+  });
+
+  it('ENDED join returns the final status but does not enter the room', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 'u1', email: '', role: 'USER' };
+    g.realtime.joinRoom.mockResolvedValue({
+      status: 'ENDED',
+      watching: false,
+      viewerCount: null,
+      likeCount: null,
+      pinnedProductId: 'p1',
+      pinnedProductIds: ['p1'],
+    });
+    const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
     expect(client.join).not.toHaveBeenCalled();
+    expect(g.redis.trackConnection).not.toHaveBeenCalled();
+    expect(client.data.livestreamId).toBeUndefined();
+    expect(ack).toMatchObject({ livestreamId: 'ls1', status: 'ENDED', watching: false });
+  });
+
+  it('afterInit attaches the status publisher to the /live server', () => {
+    const server = { to: vi.fn() };
+    g.gateway.afterInit(server as never);
+    expect(g.statusPublisher.attach).toHaveBeenCalledWith(server);
+  });
+
+  it('watch-only disconnect does not decrement presence', async () => {
+    const client = makeClient();
+    client.data.user = { userId: 'u1', email: '', role: 'USER' };
+    client.data.livestreamId = 'ls1';
+    client.data.presence = false;
+    await g.gateway.handleDisconnect(client as never);
+    expect(g.realtime.leaveRoom).not.toHaveBeenCalled();
+    expect(g.redis.clearConnection).toHaveBeenCalledWith('sock1');
   });
 
   it('disconnect: SREM presence, clear conn mapping, broadcast new count', async () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
     client.data.livestreamId = 'ls1';
+    client.data.presence = true;
     g.realtime.leaveRoom.mockResolvedValue(4);
     await g.gateway.handleDisconnect(client as never);
     expect(g.realtime.leaveRoom).toHaveBeenCalledWith('ls1', 'u1', 'sock1');
@@ -336,6 +415,8 @@ describe('LivestreamGateway (identity & validation)', () => {
     const client = makeClient();
     client.data.user = { userId: 'u1', email: '', role: 'USER' };
     g.realtime.joinRoom.mockResolvedValue({
+      status: 'LIVE',
+      watching: true,
       viewerCount: 2,
       likeCount: 5,
       pinnedProductId: 'pinned-9',
@@ -343,6 +424,9 @@ describe('LivestreamGateway (identity & validation)', () => {
     });
     const ack = await g.gateway.onJoin(client as never, { livestreamId: 'ls1' });
     expect(ack).toEqual({
+      livestreamId: 'ls1',
+      status: 'LIVE',
+      watching: true,
       viewerCount: 2,
       likeCount: 5,
       pinnedProductId: 'pinned-9',

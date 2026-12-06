@@ -152,6 +152,11 @@ export default function SellerStudioPage({ params }: { params: Promise<{ id: str
         products={products}
         onAttach={attach}
         onEnd={end}
+        onStreamStatusChange={(status) =>
+          setLivestream((previous) =>
+            previous == null ? previous : { ...previous, status },
+          )
+        }
         onQueryChange={setPinQuery}
         productsError={productsError}
         onRetryProducts={() => void loadProducts(debouncedPinQuery)}

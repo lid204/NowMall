@@ -4,10 +4,10 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { cartApi, catalogApi, reviewsApi, type Product, type Review } from "../../../lib/api";
+import { cartApi, catalogApi, type Product } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
-import { errMsg, fmtDate, fmtPrice } from "../../../lib/format";
-import { Alert, Badge, Button, Card, ErrorState, Input, LinkButton, LoadingState, PageHeader, Skeleton, Stars } from "../../../components/ui";
+import { errMsg, fmtPrice } from "../../../lib/format";
+import { Alert, Badge, Button, Card, ErrorState, Input, LinkButton, LoadingState, PageHeader, Skeleton } from "../../../components/ui";
 
 export default function ProductDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -48,6 +48,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
       router.replace("/login");
       return;
     }
+    if (user.role !== "USER") return;
     setAdding(true);
     setAddMsg(null);
     try {
@@ -164,6 +165,26 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
           </div>
 
           <Card className="p-4">
+            {authLoading ? (
+              <p className="text-sm text-zinc-500">Đang kiểm tra quyền mua hàng...</p>
+            ) : user != null && user.role !== "USER" ? (
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {user.role === "SELLER" ? "Tài khoản người bán" : "Tài khoản quản trị"}
+                </h2>
+                <p className="text-sm text-zinc-500">
+                  Giỏ hàng và thanh toán chỉ dành cho tài khoản người mua. Sản phẩm này vẫn có thể xem công khai.
+                </p>
+                <LinkButton
+                  href={user.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"}
+                  variant="outline"
+                  className="w-full"
+                >
+                  {user.role === "SELLER" ? "Vào khu vực bán hàng" : "Vào khu vực quản trị"}
+                </LinkButton>
+              </div>
+            ) : (
+              <>
             <label htmlFor="qty" className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
               Số lượng
             </label>
@@ -215,7 +236,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
               </LinkButton>
             </div>
 
-            {!authLoading && user == null && (
+            {user == null && (
               <Button variant="ghost" className="mt-2 w-full" onClick={() => router.replace("/login")}>
                 Đăng nhập để mua
               </Button>
@@ -230,6 +251,8 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
             <p className="mt-3 text-xs text-zinc-500">
               Thanh toán online qua VNPAY tại bước thanh toán. Không áp dụng COD.
             </p>
+              </>
+            )}
           </Card>
 
           <Card className="p-4">
@@ -240,122 +263,6 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
           </Card>
         </div>
       </div>
-
-      <ProductReviewsSection productId={id} />
     </div>
-  );
-}
-
-function ProductReviewsSection({ productId }: { productId: string }) {
-  const [avg, setAvg] = useState<string | null>(null);
-  const [cnt, setCnt] = useState<number | null>(null);
-  const [summaryError, setSummaryError] = useState(false);
-  const [reviews, setReviews] = useState<Review[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-
-  useEffect(() => {
-    setAvg(null);
-    setCnt(null);
-    setSummaryError(false);
-    setError(null);
-    setReviews(null);
-    setLoadingMore(false);
-    void reviewsApi
-      .productSummary(productId)
-      .then((r) => {
-        setAvg(r.average);
-        setCnt(r.count);
-        setSummaryError(false);
-      })
-      .catch(() => {
-        // A failed summary is not a zero-rating product — keep it unknown so
-        // the UI does not report a false 0.00/5 average.
-        setSummaryError(true);
-      });
-    void reviewsApi
-      .productReviews(productId, { page: 1, limit: 10 })
-      .then((r) => {
-        setReviews(r.data);
-        setPage(1);
-        setHasMore(r.data.length === 10 && (r.meta.total ?? 0) > 10);
-      })
-      .catch((err: unknown) => {
-        setError(errMsg(err, "Không tải được đánh giá"));
-        setReviews([]);
-      });
-  }, [productId]);
-
-  const loadMore = async () => {
-    if (loadingMore) return;
-    const next = page + 1;
-    setLoadingMore(true);
-    try {
-      const r = await reviewsApi.productReviews(productId, { page: next, limit: 10 });
-      setReviews((p) => [...(p ?? []), ...r.data]);
-      setPage(next);
-      setHasMore(r.data.length === 10 && (r.meta.total ?? 0) > next * 10);
-    } catch (err: unknown) {
-      setError(errMsg(err, "Không tải được thêm đánh giá"));
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  return (
-    <section className="mt-10" aria-label="Đánh giá sản phẩm">
-      <Card className="p-5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
-            Đánh giá {cnt != null ? `(${cnt})` : ""}
-          </h2>
-          {summaryError ? (
-            <span className="text-sm text-zinc-500">Chưa tải được điểm tóm tắt.</span>
-          ) : (
-            <div className="flex items-center gap-2">
-              <Stars value={Number(avg ?? "0")} />
-              <span className="text-sm text-zinc-500">{avg ?? "—"} / 5</span>
-            </div>
-          )}
-        </div>
-
-        {reviews == null && error == null && (
-          <p className="mt-3 text-sm text-zinc-500">Đang tải đánh giá...</p>
-        )}
-        {error != null && <p className="mt-3 text-sm text-rose-600">{error}</p>}
-
-        {reviews != null && reviews.length === 0 && error == null && (
-          <p className="mt-3 text-sm text-zinc-500">Chưa có đánh giá nào cho sản phẩm này.</p>
-        )}
-
-        {reviews != null && reviews.length > 0 && (
-          <>
-            <ul className="mt-4 divide-y divide-zinc-100 dark:divide-zinc-900">
-              {reviews.map((r) => (
-                <li key={r.id} className="py-3">
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                      {r.user?.fullName ?? "Người dùng"}
-                    </span>
-                    <Stars value={r.rating} />
-                    <span className="text-xs text-zinc-500">{fmtDate(r.createdAt)}</span>
-                  </div>
-                  {r.content != null && r.content !== "" && (
-                    <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">{r.content}</p>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {hasMore && (
-              <Button variant="outline" size="sm" className="mt-3" loading={loadingMore} onClick={() => void loadMore()}>
-                Xem thêm đánh giá
-              </Button>
-            )}
-          </>
-        )}
-      </Card>
-    </section>
   );
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EFFECTIVE_RETURN_STATUSES } from '../returns/return-policy.js';
 import { OrdersCompletionScheduler } from './orders-completion.scheduler.js';
 
 function makeDeps() {
@@ -39,6 +40,9 @@ describe('OrdersCompletionScheduler', () => {
           { deliveredAt: { lte: deadline } },
           { deliveredAt: null, updatedAt: { lte: deadline } },
         ],
+        returns: {
+          none: { status: { in: [...EFFECTIVE_RETURN_STATUSES] } },
+        },
       },
       select: { id: true },
       take: 500,

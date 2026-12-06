@@ -2,9 +2,9 @@
 
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { use, useEffect, useRef, useState } from "react";
+import { memo, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { catalogApi, livestreamsApi, type Product, type Livestream } from "../../../lib/api";
+import { catalogApi, livestreamReportsApi, livestreamsApi, type LivestreamReportReason, type Product, type Livestream } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
 import { useLivestream } from "../../../hooks/use-livestream";
 import { errMsg } from "../../../lib/format";
@@ -16,8 +16,11 @@ import {
   ErrorState,
   Input,
   LoadingState,
+  Modal,
   PageHeader,
   Skeleton,
+  Textarea,
+  useToast,
 } from "../../../components/ui";
 import { LivestreamPlayer } from "../../../components/livestream-player";
 import { PinnedProductBuy } from "../../../components/pinned-product-buy";
@@ -30,7 +33,7 @@ function friendlyLoadError(err: unknown): string {
   return msg;
 }
 
-function PinnedProductCard({
+function PinnedProductCardSurface({
   livestreamId,
   productId,
   snapshot,
@@ -94,15 +97,36 @@ function PinnedProductCard({
   return <PinnedProductBuy livestreamId={livestreamId} pinnedProduct={product} tone={tone} />;
 }
 
+/**
+ * Memoized pin card. Room-level socket traffic (comments, likes, viewer
+ * count, pin add/remove) rerenders the parent on every event; the memo
+ * boundary keeps those rerenders from re-running this card's product fetch
+ * effect. Pin snapshots arriving as props still update it, which is correct.
+ */
+const PinnedProductCard = memo(
+  PinnedProductCardSurface,
+  (prev, next) =>
+    prev.livestreamId === next.livestreamId &&
+    prev.productId === next.productId &&
+    prev.snapshot === next.snapshot &&
+    prev.initialProduct === next.initialProduct &&
+    prev.tone === next.tone,
+);
+
 export default function LivestreamRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user } = useAuth();
+  const { push } = useToast();
   const [stream, setStream] = useState<Livestream | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<LivestreamReportReason>("ADULT_OFFENSIVE");
+  const [reportDescription, setReportDescription] = useState("");
+  const [reporting, setReporting] = useState(false);
   const prevLivePinnedRef = useRef<string | null | undefined>(undefined);
   const live = useLivestream(user != null ? id : null);
 
@@ -145,14 +169,11 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
   }, [id]);
 
   useEffect(() => {
-    if (user != null) {
-      live.join(id);
-      return () => live.leave(id);
-    }
-    return undefined;
-    // Join once per room; the hook keeps the socket across drafts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [id, user]);
+    if (live.status == null) return;
+    setStream((previous) =>
+      previous == null ? previous : { ...previous, status: live.status! },
+    );
+  }, [live.status]);
 
   if (loading) {
     return (
@@ -185,6 +206,24 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
     setReplyTo(null);
   };
 
+  const submitReport = async () => {
+    setReporting(true);
+    try {
+      await livestreamReportsApi.create(id, {
+        reason: reportReason,
+        description: reportDescription.trim() || undefined,
+      });
+      push("success", "Đã gửi báo cáo. Đội ngũ quản trị sẽ kiểm tra sớm.");
+      setReportOpen(false);
+      setReportReason("ADULT_OFFENSIVE");
+      setReportDescription("");
+    } catch (reason: unknown) {
+      push("error", errMsg(reason, "Không thể gửi báo cáo."));
+    } finally {
+      setReporting(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-4xl space-y-4 px-4 py-6 sm:px-6">
       <PageHeader
@@ -213,17 +252,19 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
       </Card>
 
       {pinnedIds.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {pinnedIds.map((pid) => (
-            <PinnedProductCard
-              key={pid}
-              livestreamId={id}
-              productId={pid}
-              snapshot={live.pinnedProducts[pid]}
-              initialProduct={stream.products?.find((entry) => entry.product.id === pid)?.product}
-              tone={stream.status === "ENDED" ? "ended" : "default"}
-            />
-          ))}
+        <div>
+          <ul className="max-h-96 space-y-3 overflow-y-auto pr-1">
+            {pinnedIds.map((pid) => (
+              <PinnedProductCard
+                key={pid}
+                livestreamId={id}
+                productId={pid}
+                snapshot={live.pinnedProducts[pid]}
+                initialProduct={stream.products?.find((entry) => entry.product.id === pid)?.product}
+                tone={stream.status === "ENDED" ? "ended" : "default"}
+              />
+            ))}
+          </ul>
         </div>
       )}
 
@@ -255,6 +296,15 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
         <Button variant="outline" onClick={() => live.unlike(id)} disabled={user == null}>
           Bỏ thích
         </Button>
+        {user == null ? (
+          <Link href={`/login?next=${encodeURIComponent(`/livestreams/${id}`)}`} className="inline-flex h-10 items-center rounded-lg border border-zinc-300 px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900">
+            Báo cáo vi phạm
+          </Link>
+        ) : (
+          <Button variant="outline" onClick={() => setReportOpen(true)}>
+            Báo cáo vi phạm
+          </Button>
+        )}
       </div>
 
       <Card className="p-4">
@@ -323,6 +373,36 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
           </div>
         ) : null}
       </Card>
+
+      <Modal
+        open={reportOpen}
+        onClose={() => {
+          if (!reporting) setReportOpen(false);
+        }}
+        title="Báo cáo vi phạm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setReportOpen(false)} disabled={reporting}>Hủy</Button>
+            <Button variant="danger" onClick={() => void submitReport()} loading={reporting}>Gửi báo cáo</Button>
+          </>
+        }
+      >
+        <fieldset className="space-y-2">
+          <legend className="mb-2 font-medium text-zinc-900 dark:text-zinc-100">Lý do báo cáo</legend>
+          {([
+            ["ADULT_OFFENSIVE", "Nội dung 18+ / Phản cảm"],
+            ["HATE_EXTREMISM", "Ngôn từ thù ghét / Cực đoan"],
+            ["SCAM_PROHIBITED", "Lừa đảo / Hàng cấm"],
+            ["OTHER", "Khác"],
+          ] as const).map(([value, label]) => (
+            <label key={value} className="flex cursor-pointer items-start gap-3 rounded-lg border border-zinc-200 p-3 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900">
+              <input type="radio" name="report-reason" value={value} checked={reportReason === value} onChange={() => setReportReason(value)} className="mt-0.5" />
+              <span>{label}</span>
+            </label>
+          ))}
+        </fieldset>
+        <Textarea label="Mô tả thêm (tùy chọn)" value={reportDescription} onChange={(event) => setReportDescription(event.target.value)} maxLength={1000} rows={4} className="mt-4" placeholder="Cung cấp chi tiết giúp quản trị viên xác minh nhanh hơn…" />
+      </Modal>
     </div>
   );
 }

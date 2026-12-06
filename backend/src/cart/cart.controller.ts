@@ -1,14 +1,17 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { CurrentUser, type AuthUserPayload } from '../auth/decorators/current-user.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { CartService } from './cart.service.js';
 import { AddCartItemDto, UpdateCartItemDto } from './dto/cart.dto.js';
 
 /**
- * Cart routes are scoped to the JWT user — userId is never taken from the client.
- * No RolesGuard: any authenticated role may use their own cart (USER is the normal buyer path).
+ * Cart routes are scoped to the authenticated buyer; userId is never accepted
+ * from the client.
  */
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('USER')
 @Controller('cart')
 export class CartController {
   constructor(private readonly cartService: CartService) {}

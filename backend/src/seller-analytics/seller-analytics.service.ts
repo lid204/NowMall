@@ -4,78 +4,57 @@ import { serializeDecimal } from '../common/serializers.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ShopsService } from '../shops/shops.service.js';
 
-// ── Response types ──────────────────────────────────────────────────
+export type AnalyticsPeriod = '7d' | '30d' | 'all';
 
 export type SellerAnalyticsResponse = {
   shop: { id: string; name: string; slug: string };
-  period: { from: string; to: string; preset: string };
-  revenue: { total: string; series?: { date: string; revenue: string }[] };
-  orders: { total: number; byStatus: Record<string, number> };
-  products: {
-    total: number;
-    inventory: {
-      totalQuantity: number;
-      lowStock: number;
-      lowStockItems: { productId: string; name: string; quantity: number }[];
-    };
-  };
-  topProducts: { productId: string; productName: string; quantitySold: number; revenue: string }[];
+  period: { from: string | null; to: string; preset: AnalyticsPeriod };
+  totals: { gmv: string; platformFee: string; netRevenue: string };
+  dailyNetRevenue: { date: string; netRevenue: string }[];
+  topProducts: {
+    productId: string;
+    productName: string;
+    quantitySold: number;
+    revenue: string;
+  }[];
 };
 
-// ── Date helpers ────────────────────────────────────────────────────
-
-function startOfDay(d: Date): Date {
-  const r = new Date(d);
-  r.setHours(0, 0, 0, 0);
-  return r;
+function startOfDay(value: Date): Date {
+  const result = new Date(value);
+  result.setHours(0, 0, 0, 0);
+  return result;
 }
 
-function endOfDay(d: Date): Date {
-  const r = new Date(d);
-  r.setHours(23, 59, 59, 999);
-  return r;
+function addDays(value: Date, days: number): Date {
+  const result = new Date(value);
+  result.setDate(result.getDate() + days);
+  return result;
 }
 
-function toDateKey(d: Date): string {
-  return d.toISOString().slice(0, 10);
+function dateKey(value: Date): string {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
-export function resolveDateRange(
+export function resolveAnalyticsPeriod(
   period: string | undefined,
-  from: string | undefined,
-  to: string | undefined,
-): { gte: Date; lte: Date; preset: string } {
-  const p = period ?? '30d';
-  const now = new Date();
-  if (p === 'today') {
-    return { gte: startOfDay(now), lte: endOfDay(now), preset: 'today' };
+  now = new Date(),
+): { preset: AnalyticsPeriod; from: Date | null; to: Date } {
+  const preset = period ?? '30d';
+  if (preset === 'all') return { preset, from: null, to: now };
+  if (preset !== '7d' && preset !== '30d') {
+    throw new BadRequestException(`Invalid period: ${preset}`);
   }
-  if (p === '7d') {
-    const gte = new Date(now);
-    gte.setDate(gte.getDate() - 7);
-    return { gte: startOfDay(gte), lte: now, preset: '7d' };
-  }
-  if (p === '30d') {
-    const gte = new Date(now);
-    gte.setDate(gte.getDate() - 30);
-    return { gte: startOfDay(gte), lte: now, preset: '30d' };
-  }
-  if (p === 'custom') {
-    if (!from || !to) throw new BadRequestException('period=custom requires both from and to');
-    const gte = new Date(from);
-    const lte = endOfDay(new Date(to));
-    if (Number.isNaN(gte.getTime()) || Number.isNaN(lte.getTime())) {
-      throw new BadRequestException('Invalid date format for from/to');
-    }
-    if (gte > lte) throw new BadRequestException('from must be before to');
-    return { gte, lte, preset: 'custom' };
-  }
-  throw new BadRequestException(`Invalid period: ${p}`);
+
+  const days = preset === '7d' ? 7 : 30;
+  return {
+    preset,
+    from: startOfDay(addDays(now, -(days - 1))),
+    to: now,
+  };
 }
-
-// ── Service ─────────────────────────────────────────────────────────
-
-const LOW_STOCK_THRESHOLD = 5;
 
 @Injectable()
 export class SellerAnalyticsService {
@@ -86,155 +65,114 @@ export class SellerAnalyticsService {
 
   async get(
     userId: string,
-    query: { period?: string; from?: string; to?: string },
+    query: { period?: string },
   ): Promise<SellerAnalyticsResponse> {
     const shop = await this.shops.requireShopByOwnerId(userId);
-    const shopId = shop.id;
-    const { gte, lte, preset } = resolveDateRange(query.period, query.from, query.to);
+    const { preset, from, to } = resolveAnalyticsPeriod(query.period);
 
-    // Filter for revenue/orders: shopId + not CANCELLED + date range
-    const revenueWhere = {
-      shopId,
-      status: { not: 'CANCELLED' as const },
-      createdAt: { gte, lte },
-    };
-    const ordersWhere = { shopId, createdAt: { gte, lte } };
-    const ordersByStatusWhere = ordersWhere;
+    const rows = await this.prisma.sellerSettlement.findMany({
+      where: {
+        shopId: shop.id,
+        status: { in: ['PENDING', 'READY', 'SETTLED'] },
+        order: {
+          status: { not: 'CANCELLED' },
+          payment: { status: 'SUCCESS' },
+          ...(from == null ? {} : { createdAt: { gte: from, lte: to } }),
+        },
+      },
+      select: {
+        grossAmount: true,
+        platformFee: true,
+        sellerAmount: true,
+        order: {
+          select: {
+            createdAt: true,
+            items: {
+              select: {
+                productId: true,
+                productName: true,
+                quantity: true,
+                subtotal: true,
+              },
+            },
+          },
+        },
+      },
+    });
 
-    const [
-      revenueAgg,
-      ordersTotal,
-      ordersByStatus,
-      productsTotal,
-      inventorySum,
-      lowStockItems,
-      topRows,
-      revenueRowsForSeries,
-    ] = await Promise.all([
-      this.prisma.order.aggregate({ where: revenueWhere, _sum: { totalAmount: true } }),
-      this.prisma.order.count({ where: ordersWhere }),
-      this.prisma.order.groupBy({ by: ['status'], where: ordersByStatusWhere, _count: true }),
-      this.prisma.product.count({ where: { shopId } }),
-      this.prisma.inventory.aggregate({
-        where: { product: { shopId } },
-        _sum: { quantity: true },
-      }),
-      this.prisma.inventory.findMany({
-        where: { product: { shopId }, quantity: { lte: LOW_STOCK_THRESHOLD } },
-        include: { product: { select: { name: true } } },
-        take: 5,
-        orderBy: { quantity: 'asc' },
-      }),
-      // Top products: group OrderItem by productId/productName where order belongs to shop and not cancelled
-      // Use findMany + JS aggregation to stay compatible; fallback if groupBy relation filter unsupported.
-      this.fetchTopProducts(shopId, gte, lte),
-      this.prisma.order.findMany({
-        where: revenueWhere,
-        select: { totalAmount: true, createdAt: true },
-      }),
-    ]);
+    let gmv = new Prisma.Decimal(0);
+    let platformFee = new Prisma.Decimal(0);
+    let netRevenue = new Prisma.Decimal(0);
+    const daily = new Map<string, Prisma.Decimal>();
+    const products = new Map<
+      string,
+      { productName: string; quantitySold: number; revenue: Prisma.Decimal }
+    >();
 
-    const byStatus: Record<string, number> = {
-      PREPARING: 0,
-      PACKED: 0,
-      SHIPPING: 0,
-      ARRIVED: 0,
-      DELIVERED: 0,
-      CANCELLED: 0,
-    };
-    for (const g of ordersByStatus) {
-      byStatus[g.status] = g._count;
+    if (from != null) {
+      const days = preset === '7d' ? 7 : 30;
+      for (let index = 0; index < days; index += 1) {
+        daily.set(dateKey(addDays(from, index)), new Prisma.Decimal(0));
+      }
     }
 
-    // Revenue series: group by date key
-    const seriesMap = new Map<string, Prisma.Decimal>();
-    for (const r of revenueRowsForSeries) {
-      const key = toDateKey(r.createdAt);
-      const prev = seriesMap.get(key);
-      const sum = prev != null
-        ? new Prisma.Decimal(prev).plus(new Prisma.Decimal(r.totalAmount as unknown as string))
-        : new Prisma.Decimal(r.totalAmount as unknown as string);
-      seriesMap.set(key, sum);
+    let earliestOrderDate: Date | null = null;
+    for (const row of rows) {
+      gmv = gmv.plus(row.grossAmount);
+      platformFee = platformFee.plus(row.platformFee);
+      netRevenue = netRevenue.plus(row.sellerAmount);
+
+      const orderDate = row.order.createdAt;
+      if (earliestOrderDate == null || orderDate < earliestOrderDate) earliestOrderDate = orderDate;
+      const key = dateKey(orderDate);
+      daily.set(key, (daily.get(key) ?? new Prisma.Decimal(0)).plus(row.sellerAmount));
+
+      for (const item of row.order.items) {
+        const current = products.get(item.productId);
+        if (current == null) {
+          products.set(item.productId, {
+            productName: item.productName,
+            quantitySold: item.quantity,
+            revenue: new Prisma.Decimal(item.subtotal),
+          });
+        } else {
+          current.quantitySold += item.quantity;
+          current.revenue = current.revenue.plus(item.subtotal);
+        }
+      }
     }
-    const series = [...seriesMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, revenue]) => ({ date, revenue: serializeDecimal(revenue) }));
+
+    const dailyNetRevenue = [...daily.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([date, amount]) => ({ date, netRevenue: serializeDecimal(amount) }));
+
+    const topProducts = [...products.entries()]
+      .sort((left, right) => {
+        const revenueOrder = right[1].revenue.comparedTo(left[1].revenue);
+        return revenueOrder !== 0 ? revenueOrder : right[1].quantitySold - left[1].quantitySold;
+      })
+      .slice(0, 5)
+      .map(([productId, product]) => ({
+        productId,
+        productName: product.productName,
+        quantitySold: product.quantitySold,
+        revenue: serializeDecimal(product.revenue),
+      }));
 
     return {
       shop: { id: shop.id, name: shop.name, slug: shop.slug },
-      period: { from: gte.toISOString(), to: lte.toISOString(), preset },
-      revenue: {
-        total: serializeDecimal(revenueAgg._sum.totalAmount ?? 0),
-        series,
+      period: {
+        from: from?.toISOString() ?? earliestOrderDate?.toISOString() ?? null,
+        to: to.toISOString(),
+        preset,
       },
-      orders: { total: ordersTotal, byStatus },
-      products: {
-        total: productsTotal,
-        inventory: {
-          totalQuantity: inventorySum._sum.quantity ?? 0,
-          lowStock: lowStockItems.length,
-          lowStockItems: lowStockItems.map((i) => ({
-            productId: i.productId,
-            name: (i.product as unknown as { name: string }).name,
-            quantity: i.quantity,
-          })),
-        },
+      totals: {
+        gmv: serializeDecimal(gmv),
+        platformFee: serializeDecimal(platformFee),
+        netRevenue: serializeDecimal(netRevenue),
       },
-      topProducts: topRows,
+      dailyNetRevenue,
+      topProducts,
     };
-  }
-
-  private async fetchTopProducts(
-    shopId: string,
-    gte: Date,
-    lte: Date,
-  ): Promise<{ productId: string; productName: string; quantitySold: number; revenue: string }[]> {
-    // Use OrderItem.groupBy with relation where — verify compatibility.
-    // If unsupported, fallback to findMany + JS aggregation.
-    try {
-      const rows = await (
-        this.prisma.orderItem.groupBy as unknown as (args: Record<string, unknown>) => Promise<Record<string, unknown>[]>
-      )({
-        by: ['productId', 'productName'],
-        where: {
-          order: { shopId, status: { not: 'CANCELLED' }, createdAt: { gte, lte } },
-        },
-        _sum: { quantity: true, subtotal: true },
-        orderBy: { _sum: { quantity: 'desc' } },
-        take: 5,
-      });
-      return rows.map((r) => ({
-        productId: r.productId as string,
-        productName: r.productName as string,
-        quantitySold: ((r._sum as Record<string, number>).quantity ?? 0) as number,
-        revenue: serializeDecimal(((r._sum as Record<string, unknown>).subtotal as string | number | Prisma.Decimal) ?? 0),
-      }));
-    } catch {
-      // Fallback: fetch OrderItems via join-like query
-      const items = await this.prisma.orderItem.findMany({
-        where: { order: { shopId, status: { not: 'CANCELLED' }, createdAt: { gte, lte } } },
-        select: { productId: true, productName: true, quantity: true, subtotal: true },
-      });
-      const map = new Map<string, { productName: string; quantity: number; revenue: Prisma.Decimal }>();
-      for (const it of items) {
-        const cur = map.get(it.productId);
-        const rev = new Prisma.Decimal(it.subtotal as unknown as string);
-        if (cur) {
-          cur.quantity += it.quantity;
-          cur.revenue = cur.revenue.plus(rev);
-        } else {
-          map.set(it.productId, { productName: it.productName, quantity: it.quantity, revenue: rev });
-        }
-      }
-      return [...map.entries()]
-        .sort((a, b) => b[1].quantity - a[1].quantity)
-        .slice(0, 5)
-        .map(([productId, v]) => ({
-          productId,
-          productName: v.productName,
-          quantitySold: v.quantity,
-          revenue: serializeDecimal(v.revenue),
-        }));
-    }
   }
 }

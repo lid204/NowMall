@@ -36,7 +36,7 @@ function makePrisma() {
       create: vi.fn(),
       findFirst: vi.fn(),
       findUnique: vi.fn(),
-      findMany: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       count: vi.fn(),
       update: vi.fn(),
     },
@@ -56,6 +56,26 @@ function makeWallets() {
   return { debitOrderHold: vi.fn().mockResolvedValue(new Prisma.Decimal(0)) };
 }
 
+function makeNotifications() {
+  return {
+    createOrderNotification: vi
+      .fn()
+      .mockResolvedValue({ id: 'n1', type: 'ORDER', link: '/returns/ret1' }),
+  };
+}
+
+function makeUserEvents() {
+  return {
+    notificationEvent: vi.fn().mockImplementation((notification) => ({
+      notificationId: notification.id,
+      notificationType: notification.type,
+      link: notification.link,
+      occurredAt: new Date().toISOString(),
+    })),
+    publishNotificationCreated: vi.fn(),
+  };
+}
+
 function makeOrderItem(overrides: Record<string, unknown> = {}) {
   return {
     id: 'oi1',
@@ -73,12 +93,21 @@ function makeOrderItem(overrides: Record<string, unknown> = {}) {
 describe('ReturnsService', () => {
   let prisma: ReturnType<typeof makePrisma>;
   let wallets: ReturnType<typeof makeWallets>;
+  let notifications: ReturnType<typeof makeNotifications>;
+  let userEvents: ReturnType<typeof makeUserEvents>;
   let service: ReturnsService;
 
   beforeEach(() => {
     prisma = makePrisma();
     wallets = makeWallets();
-    service = new ReturnsService(prisma as never, wallets as never);
+    notifications = makeNotifications();
+    userEvents = makeUserEvents();
+    service = new ReturnsService(
+      prisma as never,
+      wallets as never,
+      notifications as never,
+      userEvents as never,
+    );
     vi.clearAllMocks();
     prisma.$queryRaw.mockResolvedValue([]);
   });
@@ -90,6 +119,7 @@ describe('ReturnsService', () => {
         return fn({
           $queryRaw: prisma.$queryRaw,
           order: prisma.order,
+          shop: prisma.shop,
           return: prisma.return,
           returnItem: prisma.returnItem,
           returnStatusHistory: prisma.returnStatusHistory,
@@ -108,6 +138,7 @@ describe('ReturnsService', () => {
   it('creates return on DELIVERED order', async () => {
     prisma.order.findUnique.mockResolvedValue({
       id: 'o1', userId: 'u1', shopId: 'shop1', status: 'DELIVERED',
+      orderCode: 'ORD-1', shop: { ownerId: 'seller1' },
       deliveredAt: new Date(), updatedAt: new Date(),
       items: [makeOrderItem()],
     });
@@ -134,6 +165,17 @@ describe('ReturnsService', () => {
         }),
       }),
     );
+    expect(notifications.createOrderNotification).toHaveBeenCalledWith(
+      'seller1',
+      expect.stringContaining('ORD-1'),
+      expect.any(String),
+      expect.stringMatching(/^\/seller\/returns\?returnId=/),
+      expect.anything(),
+    );
+    expect(userEvents.publishNotificationCreated).toHaveBeenCalledWith(
+      'seller1',
+      expect.objectContaining({ notificationId: 'n1' }),
+    );
   });
 
   // H: Reject when order not eligible
@@ -152,6 +194,7 @@ describe('ReturnsService', () => {
   it('rejects second active return on same order', async () => {
     prisma.order.findUnique.mockResolvedValue({
       id: 'o1', userId: 'u1', shopId: 'shop1', status: 'DELIVERED',
+      orderCode: 'ORD-1', shop: { ownerId: 'seller1' },
       updatedAt: new Date(), items: [makeOrderItem()],
     });
     prisma.return.findFirst.mockResolvedValue({ id: 'existing-return' }); // active return exists
@@ -166,6 +209,7 @@ describe('ReturnsService', () => {
   it('rejects return item quantity exceeding original order quantity', async () => {
     prisma.order.findUnique.mockResolvedValue({
       id: 'o1', userId: 'u1', shopId: 'shop1', status: 'DELIVERED',
+      orderCode: 'ORD-1', shop: { ownerId: 'seller1' },
       updatedAt: new Date(), items: [makeOrderItem({ quantity: 2 })],
     });
     prisma.return.findFirst.mockResolvedValue(null);
@@ -174,6 +218,29 @@ describe('ReturnsService', () => {
     await expect(
       service.createReturn('u1', { orderId: 'o1', items: [{ orderItemId: 'oi1', quantity: 5 }], reason: 'Test' }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects a return quantity exceeding the remaining quantity after prior returns', async () => {
+    prisma.order.findUnique.mockResolvedValue({
+      id: 'o1', userId: 'u1', shopId: 'shop1', status: 'DELIVERED',
+      orderCode: 'ORD-1', shop: { ownerId: 'seller1' },
+      deliveredAt: new Date(), updatedAt: new Date(),
+      items: [makeOrderItem({ quantity: 2 })],
+    });
+    prisma.return.findFirst.mockResolvedValue(null);
+    prisma.return.findMany.mockResolvedValue([
+      { items: [{ orderItemId: 'oi1', quantity: 1 }] },
+    ]);
+    useTxTransaction();
+
+    await expect(
+      service.createReturn('u1', {
+        orderId: 'o1',
+        items: [{ orderItemId: 'oi1', quantity: 2 }],
+        reason: 'Test',
+      }),
+    ).rejects.toThrow('Số lượng trả hàng vượt quá số lượng còn lại');
+    expect(prisma.return.create).not.toHaveBeenCalled();
   });
 
   // K: State machine valid transition
@@ -198,6 +265,55 @@ describe('ReturnsService', () => {
     );
   });
 
+  it('falls back to the shop owner default address when return settings are blank', async () => {
+    const row = makeReturn({ status: 'REQUESTED' });
+    prisma.return.findUnique.mockResolvedValue(row);
+    prisma.shop.findUnique.mockResolvedValue({
+      returnAddress: '   ',
+      returnPhone: null,
+      owner: {
+        addresses: [
+          {
+            streetAddress: 'Số 1 đường Láng',
+            ward: 'Láng Thượng',
+            district: 'Đống Đa',
+            province: 'Hà Nội',
+            phoneNumber: '0900000000',
+          },
+        ],
+      },
+    });
+    prisma.$transaction.mockResolvedValue([{}, {}]);
+
+    await service.approveReturn('shop1', 'ret1', 's1');
+
+    expect(prisma.return.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ret1' },
+        data: expect.objectContaining({
+          status: 'APPROVED',
+          returnAddressSnapshot: {
+            address: 'Số 1 đường Láng, Láng Thượng, Đống Đa, Hà Nội',
+            phone: '0900000000',
+          },
+        }),
+      }),
+    );
+  });
+
+  it('rejects approval when the shop has no valid return destination', async () => {
+    prisma.return.findUnique.mockResolvedValue(makeReturn({ status: 'REQUESTED' }));
+    prisma.shop.findUnique.mockResolvedValue({
+      returnAddress: '   ',
+      returnPhone: '',
+      owner: { addresses: [] },
+    });
+
+    await expect(service.approveReturn('shop1', 'ret1', 's1')).rejects.toThrow(BadRequestException);
+    expect(prisma.return.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid return state transition', async () => {
     const row = makeReturn({ status: 'COMPLETED' });
     prisma.return.findUnique.mockResolvedValue(row);
@@ -217,7 +333,8 @@ describe('ReturnsService', () => {
   it('allows user to cancel own pending return', async () => {
     const row = makeReturn({ status: 'REQUESTED', userId: 'u1' });
     prisma.return.findUnique.mockResolvedValue(row);
-    prisma.$transaction.mockResolvedValue([{}, {}]);
+    prisma.shop.findUnique.mockResolvedValue({ ownerId: 'seller1' });
+    useTxTransaction();
 
     await service.cancelMyReturn('u1', 'ret1');
     expect(prisma.$transaction).toHaveBeenCalled();
@@ -291,7 +408,8 @@ describe('ReturnsService', () => {
       call += 1;
       return call === 1 ? makeReturn({ status: 'APPROVED' }) : makeReturn({ status: 'RETURNING' });
     });
-    prisma.$transaction.mockResolvedValue([{}, {}]);
+    prisma.shop.findUnique.mockResolvedValue({ ownerId: 'seller1' });
+    useTxTransaction();
 
     const result = await service.submitShipment('u1', 'ret1', {
       carrierName: '  GHN  ',

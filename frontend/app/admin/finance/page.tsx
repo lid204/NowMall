@@ -15,6 +15,7 @@ import { errMsg, fmtDate, fmtPrice } from "../../../lib/format";
 import {
   Alert,
   Badge,
+  BoundedTableBody,
   Button,
   Card,
   EmptyState,
@@ -187,14 +188,14 @@ function OverviewTab({
                   <TH className="text-right">Doanh thu</TH>
                 </tr>
               </thead>
-              <tbody>
+              <BoundedTableBody colSpan={2}>
                 {overview.series.map((row) => (
                   <tr key={row.date}>
                     <TD className="text-xs text-zinc-600 dark:text-zinc-400">{fmtDate(row.date)}</TD>
                     <TD className="text-right font-medium text-zinc-900 dark:text-zinc-100">{fmtPrice(row.revenue)}</TD>
                   </tr>
                 ))}
-              </tbody>
+              </BoundedTableBody>
             </table>
           </div>
         </Card>
@@ -219,7 +220,7 @@ function OverviewTab({
                   <TH className="text-right">Số lượng</TH>
                 </tr>
               </thead>
-              <tbody>
+              <BoundedTableBody colSpan={3}>
                 {Object.entries(overview.transactionsByType).map(([type, stat]) => (
                   <tr key={type}>
                     <TD className="font-mono text-xs font-medium">{type}</TD>
@@ -227,7 +228,7 @@ function OverviewTab({
                     <TD className="text-right text-zinc-500">{stat.count}</TD>
                   </tr>
                 ))}
-              </tbody>
+              </BoundedTableBody>
             </table>
           </div>
         )}
@@ -302,7 +303,7 @@ function PlatformFeesSection() {
                 <TH>Ngày</TH>
               </tr>
             </thead>
-            <tbody>
+            <BoundedTableBody colSpan={5}>
               {data.data.map((f) => (
                 <tr key={f.id}>
                   <TD className="font-mono text-xs">{f.orderId.slice(0, 10)}…</TD>
@@ -312,7 +313,7 @@ function PlatformFeesSection() {
                   <TD className="text-xs text-zinc-500">{fmtDate(f.createdAt)}</TD>
                 </tr>
               ))}
-            </tbody>
+            </BoundedTableBody>
           </Table>
           <Pagination page={data.meta.page} totalPages={data.meta.totalPages} total={data.meta.total} onChange={setPage} unitLabel="bản ghi phí" />
         </>
@@ -438,7 +439,7 @@ function TransactionsTab() {
                 <TH>Ngày</TH>
               </tr>
             </thead>
-            <tbody>
+            <BoundedTableBody colSpan={6}>
               {data.data.map((t) => (
                 <tr key={t.id}>
                   <TD className="font-mono text-xs">{t.id.slice(0, 10)}…</TD>
@@ -453,7 +454,7 @@ function TransactionsTab() {
                   <TD className="text-xs text-zinc-500">{fmtDate(t.createdAt)}</TD>
                 </tr>
               ))}
-            </tbody>
+            </BoundedTableBody>
           </Table>
 
           <Pagination page={data.meta.page} totalPages={data.meta.totalPages} total={data.meta.total} onChange={setPage} unitLabel="giao dịch" />
@@ -622,7 +623,7 @@ function SettlementsTab() {
                 <TH>Thao tác</TH>
               </tr>
             </thead>
-            <tbody>
+            <BoundedTableBody colSpan={8}>
               {data.data.map((s) => (
                 <tr key={s.id}>
                   <TD className="font-mono text-xs">{s.orderId.slice(0, 10)}…</TD>
@@ -645,7 +646,7 @@ function SettlementsTab() {
                   </TD>
                 </tr>
               ))}
-            </tbody>
+            </BoundedTableBody>
           </Table>
 
           <Pagination page={data.meta.page} totalPages={data.meta.totalPages} total={data.meta.total} onChange={setPage} unitLabel="đối soát" />

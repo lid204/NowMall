@@ -1,10 +1,9 @@
 "use client";
 
 // Phase 10 — seller live-moderation bridge over the Phase 9 socket hook.
-// Adds lifecycle events the buyer room does not need:
-//   - live:product-pinned / live:product-unpinned (already broadcast)
-//   - live:started / live:stopped (derived from poll of stream status)
-// Local-only; no new backend events (all moderations reuse Phase 9 events).
+// Adds the seller/admin moderation facade while useLivestream owns lifecycle,
+// status, comment, viewer, like and product-pin events from the /live namespace.
+// Local-only; all authorization remains on the backend.
 
 import { useCallback } from "react";
 import { useLivestream } from "./use-livestream";

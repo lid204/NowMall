@@ -9,6 +9,7 @@ import {
   type WithdrawalStatus,
 } from "../../../lib/api";
 import { errMsg, fmtDateTime, fmtPrice, WITHDRAWAL_STATUS_LABELS } from "../../../lib/format";
+import { FinancePasswordGate } from "../../../components/finance-password-gate";
 import {
   Alert,
   Badge,
@@ -33,7 +34,7 @@ const WITHDRAWAL_TONES: Record<string, "warning" | "info" | "error" | "success">
 
 const LIMIT = 10;
 
-export default function SellerWalletPage() {
+function SellerWalletContent() {
   const { push } = useToast();
   const [wallet, setWallet] = useState<SellerWallet | null>(null);
   const [walletLoading, setWalletLoading] = useState(true);
@@ -167,9 +168,20 @@ export default function SellerWalletPage() {
       {walletLoading && wallet == null && <LoadingState label="Đang tải ví..." />}
       {walletError != null && <ErrorState message={walletError} onRetry={() => void loadWallet()} />}
       {wallet != null && (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-3">
           <StatCard label="Số dư khả dụng" value={fmtPrice(wallet.balance)} accent="success" sub="Có thể rút" />
-          <StatCard label="Đang giữ (chờ xử lý)" value={fmtPrice(wallet.pendingBalance)} accent="warning" sub="Yêu cầu rút đang chờ / đang xử lý" />
+          <StatCard
+            label="Đang giam (escrow)"
+            value={fmtPrice(wallet.holdBalance)}
+            accent="info"
+            sub="Tiền theo đơn chưa hoàn tất — tự chuyển vào Số dư khi đơn Hoàn tất"
+          />
+          <StatCard
+            label="Đang chờ rút tiền"
+            value={fmtPrice(wallet.pendingBalance)}
+            accent="warning"
+            sub="Yêu cầu rút đang chờ admin duyệt"
+          />
         </div>
       )}
 
@@ -277,5 +289,13 @@ export default function SellerWalletPage() {
         )}
       </Card>
     </div>
+  );
+}
+
+export default function SellerWalletPage() {
+  return (
+    <FinancePasswordGate>
+      <SellerWalletContent />
+    </FinancePasswordGate>
   );
 }

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EFFECTIVE_RETURN_STATUSES } from '../returns/return-policy.js';
 import { OrdersService } from './orders.service.js';
 
 function makeSnapshot() {
@@ -86,7 +87,7 @@ function makeTx() {
     },
     return: { count: vi.fn().mockResolvedValue(0) },
     orderItem: { create: vi.fn() },
-    orderStatusHistory: { create: vi.fn() },
+    orderStatusHistory: { create: vi.fn(), findFirst: vi.fn() },
     inventory: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     cart: { findUnique: vi.fn() },
     cartItem: { deleteMany: vi.fn() },
@@ -102,6 +103,7 @@ function makeTx() {
       findFirst: vi.fn().mockResolvedValue(null),
       count: vi.fn().mockResolvedValue(0),
     },
+    shop: { findUnique: vi.fn().mockResolvedValue({ ownerId: 'seller1' }) },
   };
 }
 
@@ -117,7 +119,7 @@ function makePrisma() {
       count: vi.fn(),
     },
     orderItem: { create: vi.fn() },
-    orderStatusHistory: { create: vi.fn() },
+    orderStatusHistory: { create: vi.fn(), findFirst: vi.fn() },
     platformFee: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     sellerSettlement: { create: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     financialTransaction: {
@@ -151,6 +153,35 @@ function makeShippingService() {
   return { calc: vi.fn().mockReturnValue({ shippingFee: 30000, shippingDiscountAmount: 0, customerShippingPaid: 30000, shippingSubsidy: 0 }) };
 }
 
+function makeNotificationsService() {
+  return {
+    createOrderNotification: vi.fn().mockResolvedValue({
+      id: 'notification1',
+      type: 'ORDER',
+      link: '/orders/o1',
+      createdAt: new Date(),
+    }),
+  };
+}
+
+function makeUserEvents() {
+  return {
+    notificationEvent: vi.fn().mockImplementation((notification) => ({
+      notificationId: notification.id,
+      notificationType: notification.type,
+      link: notification.link,
+      occurredAt: new Date().toISOString(),
+    })),
+    orderEvent: vi.fn().mockImplementation((orderId, status, occurredAt) => ({
+      orderId,
+      status,
+      occurredAt: occurredAt.toISOString(),
+    })),
+    publishNotificationCreated: vi.fn(),
+    publishOrderUpdated: vi.fn(),
+  };
+}
+
 describe('OrdersService', () => {
   let prisma: ReturnType<typeof makePrisma>;
   let service: OrdersService;
@@ -158,6 +189,8 @@ describe('OrdersService', () => {
   let feeService: ReturnType<typeof makeFeeService>;
   let shippingService: ReturnType<typeof makeShippingService>;
   let walletsService: ReturnType<typeof makeWalletsService>;
+  let notificationsService: ReturnType<typeof makeNotificationsService>;
+  let userEvents: ReturnType<typeof makeUserEvents>;
 
   beforeEach(() => {
     prisma = makePrisma();
@@ -165,12 +198,16 @@ describe('OrdersService', () => {
     feeService = makeFeeService();
     shippingService = makeShippingService();
     walletsService = makeWalletsService();
+    notificationsService = makeNotificationsService();
+    userEvents = makeUserEvents();
     service = new OrdersService(
       prisma as never,
       financeService as never,
       feeService as never,
       shippingService as never,
       walletsService as never,
+      notificationsService as never,
+      userEvents as never,
     );
     vi.clearAllMocks();
     walletsService.creditOrderSettlement.mockResolvedValue(true);
@@ -197,6 +234,21 @@ describe('OrdersService', () => {
     expect(tx.orderStatusHistory.create).toHaveBeenCalledTimes(2);
     expect(tx.inventory.updateMany).toHaveBeenCalledTimes(2);
     expect(financeService.financialTxnsForShop).toHaveBeenCalledTimes(2);
+    expect(notificationsService.createOrderNotification).toHaveBeenCalledTimes(4);
+    expect(notificationsService.createOrderNotification).toHaveBeenCalledWith(
+      'u1',
+      expect.stringContaining('Đã thanh toán ORD-'),
+      expect.any(String),
+      expect.stringMatching(/^\/orders\//),
+      tx,
+    );
+    expect(notificationsService.createOrderNotification).toHaveBeenCalledWith(
+      'seller1',
+      expect.stringContaining('Đơn hàng mới ORD-'),
+      expect.any(String),
+      expect.stringMatching(/^\/seller\/orders\?orderId=/),
+      tx,
+    );
   });
 
   it('joins a caller-provided transaction client without opening a nested transaction', async () => {
@@ -334,9 +386,221 @@ describe('OrdersService', () => {
     expect(order.id).toBe('o1');
   });
 
+  it('includes full payment metadata and NOT_CREDITED escrow state in seller order detail', async () => {
+    const paymentCreatedAt = new Date('2026-11-11T00:00:00.000Z');
+    prisma.order.findUnique.mockResolvedValue(
+      makeOrder({
+        shopId: 'shop1',
+        payment: {
+          id: 'pay1',
+          status: 'PENDING',
+          paymentMethod: 'VNPAY',
+          amount: new Prisma.Decimal('130000.00'),
+          createdAt: paymentCreatedAt,
+        },
+      }),
+    );
+
+    const order = await service.getSellerOrder('s1', 'shop1', 'o1');
+
+    expect(order.payment).toEqual({
+      paymentMethod: 'VNPAY',
+      id: 'pay1',
+      status: 'PENDING',
+      amount: '130000.00',
+      createdAt: paymentCreatedAt,
+    });
+    expect(order.escrowStatus).toBe('NOT_CREDITED');
+    expect(prisma.order.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          payment: {
+            select: { id: true, status: true, paymentMethod: true, amount: true, createdAt: true },
+          },
+        }),
+      }),
+    );
+  });
+
+  it('maps the per-order settlement marker to HELD and LEGACY_CREDITED', async () => {
+    prisma.order.findUnique.mockResolvedValue(makeOrder({ shopId: 'shop1' }));
+    prisma.financialTransaction.findFirst
+      .mockResolvedValueOnce({ reference: 'WALLET_HOLD:o1' })
+      .mockResolvedValueOnce({ reference: 'WALLET_CREDIT:o1' });
+
+    const held = await service.getSellerOrder('s1', 'shop1', 'o1');
+    const legacy = await service.getSellerOrder('s1', 'shop1', 'o1');
+
+    expect(held.escrowStatus).toBe('HELD');
+    expect(legacy.escrowStatus).toBe('LEGACY_CREDITED');
+    expect(prisma.financialTransaction.findFirst).toHaveBeenCalledWith({
+      where: { orderId: 'o1', type: 'SELLER_SETTLEMENT' },
+      select: { reference: true },
+    });
+  });
+
+  it('includes payment metadata in the seller order list', async () => {
+    const paymentCreatedAt = new Date('2026-11-11T00:00:00.000Z');
+    prisma.order.findMany.mockResolvedValue([
+      makeOrder({
+        shopId: 'shop1',
+        payment: {
+          id: 'pay1',
+          status: 'SUCCESS',
+          paymentMethod: 'VNPAY',
+          amount: new Prisma.Decimal('130000.00'),
+          createdAt: paymentCreatedAt,
+        },
+      }),
+    ]);
+    prisma.order.count.mockResolvedValue(1);
+
+    const result = await service.listSellerOrders('s1', 'shop1', {});
+
+    expect(result.data[0].payment).toEqual({
+      id: 'pay1',
+      status: 'SUCCESS',
+      paymentMethod: 'VNPAY',
+      amount: '130000.00',
+      createdAt: paymentCreatedAt,
+    });
+    expect(prisma.order.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          payment: {
+            select: { id: true, status: true, paymentMethod: true, amount: true, createdAt: true },
+          },
+        }),
+      }),
+    );
+  });
+
   it('403s seller order for other shop', async () => {
     prisma.order.findUnique.mockResolvedValue(makeOrder({ shopId: 'shop1' }));
     await expect(service.getSellerOrder('s2', 'shop2', 'o1')).rejects.toThrow(ForbiddenException);
+  });
+
+  describe('devResyncOrderEscrow', () => {
+    function makeResyncTx() {
+      const tx = makeTx();
+      tx.order.findUnique.mockResolvedValue({
+        id: 'o1',
+        shopId: 'shop1',
+        status: 'PREPARING',
+        paymentId: 'pay1',
+      });
+      tx.payment.findUnique.mockResolvedValue(makePayment());
+      tx.sellerSettlement.findUnique.mockResolvedValue({
+        sellerAmount: new Prisma.Decimal('190000.00'),
+      });
+      return tx;
+    }
+
+    function arrangeResync(tx: ReturnType<typeof makeResyncTx>) {
+      prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+      prisma.order.findUnique.mockResolvedValue(makeOrder({ shopId: 'shop1' }));
+      prisma.financialTransaction.findFirst.mockResolvedValue({ reference: 'WALLET_HOLD:o1' });
+    }
+
+    it('repairs finance and credits escrow for a waiting order with a SUCCESS payment', async () => {
+      const tx = makeResyncTx();
+      arrangeResync(tx);
+
+      const result = await service.devResyncOrderEscrow('shop1', 'o1');
+
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(financeService.ensureFinanceForExistingOrder).toHaveBeenCalledTimes(1);
+      expect(walletsService.creditOrderSettlement).toHaveBeenCalledWith(
+        'pay1',
+        'o1',
+        'shop1',
+        new Prisma.Decimal('190000.00'),
+        tx,
+      );
+      expect(result.escrowStatus).toBe('HELD');
+      expect(result.escrowCreditedNow).toBe(true);
+    });
+
+    it('stays idempotent when the hold was already claimed', async () => {
+      const tx = makeResyncTx();
+      arrangeResync(tx);
+      walletsService.creditOrderSettlement.mockResolvedValue(false);
+
+      const result = await service.devResyncOrderEscrow('shop1', 'o1');
+
+      expect(result.escrowStatus).toBe('HELD');
+      expect(result.escrowCreditedNow).toBe(false);
+      expect(walletsService.creditOrderSettlement).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a legacy pre-escrow order as LEGACY_CREDITED without crediting again', async () => {
+      const tx = makeResyncTx();
+      arrangeResync(tx);
+      walletsService.creditOrderSettlement.mockResolvedValue(false);
+      prisma.financialTransaction.findFirst.mockResolvedValue({ reference: 'WALLET_CREDIT:o1' });
+
+      const result = await service.devResyncOrderEscrow('shop1', 'o1');
+
+      expect(result.escrowStatus).toBe('LEGACY_CREDITED');
+      expect(result.escrowCreditedNow).toBe(false);
+      // Legacy funds already sit in the withdrawable balance — no hold credit.
+      expect(walletsService.creditOrderSettlement).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a non-PREPARING order', async () => {
+      const tx = makeResyncTx();
+      tx.order.findUnique.mockResolvedValue({
+        id: 'o1', shopId: 'shop1', status: 'PACKED', paymentId: 'pay1',
+      });
+      arrangeResync(tx);
+
+      await expect(service.devResyncOrderEscrow('shop1', 'o1')).rejects.toThrow(BadRequestException);
+      expect(walletsService.creditOrderSettlement).not.toHaveBeenCalled();
+    });
+
+    it('rejects when the payment is not SUCCESS', async () => {
+      const tx = makeResyncTx();
+      tx.payment.findUnique.mockResolvedValue(makePayment({ status: 'PENDING' }));
+      arrangeResync(tx);
+
+      await expect(service.devResyncOrderEscrow('shop1', 'o1')).rejects.toThrow(BadRequestException);
+      expect(walletsService.creditOrderSettlement).not.toHaveBeenCalled();
+    });
+
+    it('rejects another shop order', async () => {
+      const tx = makeResyncTx();
+      tx.order.findUnique.mockResolvedValue({
+        id: 'o1', shopId: 'shop2', status: 'PREPARING', paymentId: 'pay1',
+      });
+      arrangeResync(tx);
+
+      await expect(service.devResyncOrderEscrow('shop1', 'o1')).rejects.toThrow(ForbiddenException);
+      expect(walletsService.creditOrderSettlement).not.toHaveBeenCalled();
+    });
+
+    it('also works in production (thesis demo runs production builds)', async () => {
+      const tx = makeResyncTx();
+      arrangeResync(tx);
+      const original = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        const result = await service.devResyncOrderEscrow('shop1', 'o1');
+        expect(result.escrowStatus).toBe('HELD');
+        expect(result.escrowCreditedNow).toBe(true);
+        expect(walletsService.creditOrderSettlement).toHaveBeenCalledTimes(1);
+      } finally {
+        process.env.NODE_ENV = original;
+      }
+    });
+
+    it('aborts when the settlement cannot be reconstructed', async () => {
+      const tx = makeResyncTx();
+      tx.sellerSettlement.findUnique.mockResolvedValue(null);
+      arrangeResync(tx);
+
+      await expect(service.devResyncOrderEscrow('shop1', 'o1')).rejects.toThrow(ConflictException);
+      expect(walletsService.creditOrderSettlement).not.toHaveBeenCalled();
+    });
   });
 
   it('advances seller order with valid transition', async () => {
@@ -384,6 +648,9 @@ describe('OrdersService', () => {
     const tx = makeTx();
     tx.order.findUnique.mockResolvedValue(makeOrder({ status: 'PACKED' }));
     tx.order.updateMany.mockResolvedValue({ count: 1 });
+    tx.orderStatusHistory.findFirst.mockResolvedValue({
+      createdAt: new Date('2026-11-30T08:00:00.000Z'),
+    });
     prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
 
     const result = await service.updateSellerOrderStatus(
@@ -391,7 +658,7 @@ describe('OrdersService', () => {
       'shop1',
       'o1',
       'SHIPPING',
-      { carrierName: 'GHTK', trackingCode: 'GHTK123', estimatedDelivery: '2026-12-01' },
+      { carrierName: 'GHTK', trackingCode: 'GHTK123', estimatedDelivery: '2099-12-01' },
     );
 
     expect(result.status).toBe('SHIPPING');
@@ -401,9 +668,35 @@ describe('OrdersService', () => {
         status: 'SHIPPING',
         carrierName: 'GHTK',
         trackingCode: 'GHTK123',
-        estimatedDelivery: new Date('2026-12-01'),
+        estimatedDelivery: new Date(2099, 11, 1, 23, 59, 59, 999),
       },
     });
+    expect(notificationsService.createOrderNotification).toHaveBeenCalledWith(
+      'u1',
+      expect.stringContaining('ORD-ABC-1234'),
+      expect.any(String),
+      '/orders/o1',
+      tx,
+    );
+  });
+
+  it('does not write a status notification when the compare-and-set loses the race', async () => {
+    prisma.order.findUnique
+      .mockResolvedValueOnce(makeOrder({ id: 'o1', status: 'PACKED', shopId: 'shop1' }))
+      .mockResolvedValue(makeOrder({ id: 'o1', status: 'PACKED', shopId: 'shop1' }));
+
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue(makeOrder({ status: 'PACKED' }));
+    tx.order.updateMany.mockResolvedValue({ count: 0 });
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    await expect(
+      service.updateSellerOrderStatus('s1', 'shop1', 'o1', 'SHIPPING', {
+        carrierName: 'GHTK',
+        trackingCode: 'GHTK123',
+      }),
+    ).rejects.toThrow('changed concurrently');
+    expect(notificationsService.createOrderNotification).not.toHaveBeenCalled();
   });
 
   it('rejects partial tracking data for a SHIPPING transition', async () => {
@@ -438,19 +731,25 @@ describe('OrdersService', () => {
     prisma.order.findUnique
       .mockResolvedValueOnce(makeOrder({ id: 'o1', status: 'SHIPPING', shopId: 'shop1' }))
       .mockResolvedValue(makeOrder({ id: 'o1', status: 'SHIPPING', shopId: 'shop1' }));
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue({ shopId: 'shop1', status: 'SHIPPING' });
+    tx.orderStatusHistory.findFirst.mockResolvedValue({
+      createdAt: new Date('2026-11-30T08:00:00.000Z'),
+    });
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
 
     const result = await service.updateSellerOrderTracking('s1', 'shop1', 'o1', {
       carrierName: 'GHN',
       trackingCode: 'GHN-777',
-      estimatedDelivery: '2026-12-05',
+      estimatedDelivery: '2099-12-05',
     });
 
-    expect(prisma.order.updateMany).toHaveBeenCalledWith({
+    expect(tx.order.updateMany).toHaveBeenCalledWith({
       where: { id: 'o1', shopId: 'shop1', status: { in: ['SHIPPING', 'ARRIVED', 'DELIVERED'] } },
       data: {
         carrierName: 'GHN',
         trackingCode: 'GHN-777',
-        estimatedDelivery: new Date('2026-12-05'),
+        estimatedDelivery: new Date(2099, 11, 5, 23, 59, 59, 999),
       },
     });
     expect(result.id).toBe('o1');
@@ -478,14 +777,78 @@ describe('OrdersService', () => {
 
   it('rejects tracking updates with an invalid estimated delivery date', async () => {
     prisma.order.findUnique.mockResolvedValue(makeOrder({ status: 'SHIPPING', shopId: 'shop1' }));
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue({ shopId: 'shop1', status: 'SHIPPING' });
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
     await expect(
       service.updateSellerOrderTracking('s1', 'shop1', 'o1', {
         carrierName: 'GHN',
         trackingCode: 'GHN-777',
         estimatedDelivery: 'not-a-date',
       }),
-    ).rejects.toThrow(BadRequestException);
-    expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    ).rejects.toThrow('Ngày giao dự kiến không hợp lệ.');
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a past ETA before mutating tracking', async () => {
+    prisma.order.findUnique.mockResolvedValue(
+      makeOrder({ status: 'SHIPPING', shopId: 'shop1' }),
+    );
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue({ shopId: 'shop1', status: 'SHIPPING' });
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    await expect(
+      service.updateSellerOrderTracking('s1', 'shop1', 'o1', {
+        carrierName: 'GHN',
+        trackingCode: 'GHN-777',
+        estimatedDelivery: '2000-01-01',
+      }),
+    ).rejects.toThrow('Ngày giao dự kiến không được ở trong quá khứ.');
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects an ETA before the PACKED history timestamp', async () => {
+    prisma.order.findUnique.mockResolvedValue(
+      makeOrder({ status: 'SHIPPING', shopId: 'shop1' }),
+    );
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue({ shopId: 'shop1', status: 'SHIPPING' });
+    tx.orderStatusHistory.findFirst.mockResolvedValue({
+      createdAt: new Date('2099-12-06T00:00:00.000Z'),
+    });
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    await expect(
+      service.updateSellerOrderTracking('s1', 'shop1', 'o1', {
+        carrierName: 'GHN',
+        trackingCode: 'GHN-777',
+        estimatedDelivery: '2099-12-05',
+      }),
+    ).rejects.toThrow(
+      'Ngày giao dự kiến phải bằng hoặc sau thời điểm đơn hàng được đóng gói.',
+    );
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects an ETA when legacy order has no PACKED history', async () => {
+    prisma.order.findUnique.mockResolvedValue(
+      makeOrder({ status: 'SHIPPING', shopId: 'shop1' }),
+    );
+    const tx = makeTx();
+    tx.order.findUnique.mockResolvedValue({ shopId: 'shop1', status: 'SHIPPING' });
+    tx.orderStatusHistory.findFirst.mockResolvedValue(null);
+    prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    await expect(
+      service.updateSellerOrderTracking('s1', 'shop1', 'o1', {
+        carrierName: 'GHN',
+        trackingCode: 'GHN-777',
+        estimatedDelivery: '2099-12-05',
+      }),
+    ).rejects.toThrow('Không tìm thấy thời điểm đơn hàng được đóng gói.');
+    expect(tx.order.updateMany).not.toHaveBeenCalled();
   });
 
   it('serializes carrier, tracking code and estimated delivery', async () => {
@@ -563,7 +926,7 @@ describe('OrdersService', () => {
     expect(result.status).toBe('COMPLETED');
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(tx.return.count).toHaveBeenCalledWith({
-      where: { orderId: 'o1', status: { in: ['REQUESTED', 'APPROVED', 'RETURNING'] } },
+      where: { orderId: 'o1', status: { in: [...EFFECTIVE_RETURN_STATUSES] } },
     });
     expect(tx.order.updateMany).toHaveBeenCalledWith({
       where: { id: 'o1', status: 'DELIVERED' },
@@ -604,7 +967,7 @@ describe('OrdersService', () => {
     prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
 
     await expect(service.completeOrder('o1', 'SYSTEM_AUTO_COMPLETE')).rejects.toThrow(
-      'Order has an active return request',
+      'Không thể hoàn tất đơn khi có yêu cầu trả hàng còn hiệu lực.',
     );
     expect(tx.order.updateMany).not.toHaveBeenCalled();
     expect(walletsService.releaseOrderHold).not.toHaveBeenCalled();

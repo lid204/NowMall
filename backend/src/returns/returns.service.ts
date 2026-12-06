@@ -7,7 +7,13 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import { UserEventsPublisher } from '../user-events/user-events.publisher.js';
 import { WalletsService } from '../wallets/wallets.service.js';
+import {
+  EFFECTIVE_RETURN_STATUSES,
+  OPEN_RETURN_STATUSES,
+} from './return-policy.js';
 import type { CreateReturnDto, SubmitReturnShipmentDto } from './dto/return.dto.js';
 
 type SerializedReturnItem = {
@@ -28,6 +34,29 @@ type SerializedReturnHistory = {
   createdAt: Date;
 };
 
+type ReturnDestinationSource = {
+  returnAddress?: string | null;
+  returnPhone?: string | null;
+  owner?: {
+    addresses?: Array<{
+      streetAddress: string;
+      ward: string;
+      district: string;
+      province: string;
+      phoneNumber: string;
+    }>;
+  } | null;
+};
+
+type SerializedShop = {
+  id: string;
+  name: string;
+  slug: string;
+  /** Canonical fallback destination for legacy return snapshots. */
+  address: string | null;
+  phone: string | null;
+};
+
 type SerializedReturn = {
   id: string;
   userId: string;
@@ -44,7 +73,7 @@ type SerializedReturn = {
   items?: SerializedReturnItem[];
   history?: SerializedReturnHistory[];
   order?: { id: string; orderCode: string; status: string } | null;
-  shop?: { id: string; name: string; slug: string } | null;
+  shop?: SerializedShop | null;
   user?: { id: string; fullName: string; email: string } | null;
   refund?: { id: string; amount: string; holdDebited: string; status: string } | null;
 };
@@ -85,7 +114,14 @@ type ReturnRow = {
     createdAt: Date;
   }>;
   order?: { id: string; orderCode: string; status: string; paymentId: string } | null;
-  shop?: { id: string; name: string; slug: string } | null;
+  shop?: {
+    id: string;
+    name: string;
+    slug: string;
+    returnAddress?: string | null;
+    returnPhone?: string | null;
+    owner?: ReturnDestinationSource['owner'];
+  } | null;
   user?: { id: string; fullName: string; email: string } | null;
   refund?: {
     id: string;
@@ -100,15 +136,8 @@ type ReturnRow = {
 const RETURN_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 // Marker prefix for admin-created dispute returns (idempotency key).
 const FORCE_REFUND_PREFIX = 'FORCE_REFUND: ';
-// Return statuses that block auto-completion of the order.
-export const BLOCKING_RETURN_STATUSES = [
-  'REQUESTED',
-  'APPROVED',
-  'RETURNING',
-  // Legacy flow statuses kept blocking so old rows behave the same.
-  'RECEIVED',
-  'REFUNDING',
-] as const;
+// Backwards-compatible export for callers that still import the old name.
+export const BLOCKING_RETURN_STATUSES = OPEN_RETURN_STATUSES;
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   REQUESTED: ['APPROVED', 'REJECTED', 'CANCELLED'],
@@ -134,6 +163,37 @@ function requireValidTransition(from: string | null, to: string): void {
 
 function newId(): string {
   return `${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function nonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
+}
+
+/**
+ * Canonical fallback destination for a shop, used when an older return's
+ * snapshot was stored before the shop configured its return details (or the
+ * snapshot is null). Priority: configured return address/phone → the shop
+ * owner's default saved address/phone. Returns nulls when the shop truly has
+ * no usable destination — the buyer UI must then block shipping instead of
+ * inventing an address.
+ */
+function resolveShopDestination(shop: ReturnDestinationSource | null | undefined): { address: string | null; phone: string | null } {
+  const configuredAddress = nonEmpty(shop?.returnAddress);
+  const configuredPhone = nonEmpty(shop?.returnPhone);
+  const ownerDefault = shop?.owner?.addresses?.find((a) => a.streetAddress != null) ?? null;
+  const fallbackAddress =
+    ownerDefault != null
+      ? nonEmpty(
+          [ownerDefault.streetAddress, ownerDefault.ward, ownerDefault.district, ownerDefault.province]
+            .filter((part): part is string => nonEmpty(part) != null)
+            .join(', '),
+        )
+      : null;
+  return {
+    address: configuredAddress ?? fallbackAddress,
+    phone: configuredPhone ?? nonEmpty(ownerDefault?.phoneNumber),
+  };
 }
 
 function serializeReturn(r: ReturnRow): SerializedReturn {
@@ -172,7 +232,16 @@ function serializeReturn(r: ReturnRow): SerializedReturn {
   }
   if (r.history) base.history = r.history;
   if (r.order) base.order = r.order;
-  if (r.shop) base.shop = r.shop;
+  if (r.shop) {
+    const destination = resolveShopDestination(r.shop);
+    base.shop = {
+      id: r.shop.id,
+      name: r.shop.name,
+      slug: r.shop.slug,
+      address: destination.address,
+      phone: destination.phone,
+    };
+  }
   if (r.user) base.user = r.user;
   if (r.refund) {
     base.refund = {
@@ -190,6 +259,8 @@ export class ReturnsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly wallets: WalletsService,
+    private readonly notifications: NotificationsService,
+    private readonly userEvents: UserEventsPublisher,
   ) {}
 
   async createReturn(userId: string, dto: CreateReturnDto): Promise<SerializedReturn> {
@@ -213,7 +284,10 @@ export class ReturnsService {
 
       const order = await tx.order.findUnique({
         where: { id: orderId },
-        include: { items: true },
+        include: {
+          items: true,
+          shop: { select: { ownerId: true } },
+        },
       });
       if (order == null || order.userId !== userId) throw new NotFoundException('Order not found');
       // Returns are only possible while the order is DELIVERED — a COMPLETED
@@ -233,23 +307,46 @@ export class ReturnsService {
       }
 
       const active = await tx.return.findFirst({
-        where: { orderId, status: { in: [...BLOCKING_RETURN_STATUSES] } },
+        where: { orderId, status: { in: [...OPEN_RETURN_STATUSES] } },
       });
       if (active != null) {
         throw new ConflictException('An active return already exists for this order');
       }
 
       const orderItemMap = new Map(order.items.map((i) => [i.id, i]));
-      for (const ri of dto.items) {
-        const oi = orderItemMap.get(ri.orderItemId);
-        if (oi == null) throw new BadRequestException(`Order item ${ri.orderItemId} not found in order`);
-        if (ri.quantity <= 0 || ri.quantity > oi.quantity) {
-          throw new BadRequestException(`Invalid quantity for item ${ri.orderItemId}`);
-        }
-      }
       const ids = dto.items.map((i) => i.orderItemId);
       if (new Set(ids).size !== ids.length) {
         throw new BadRequestException('Duplicate order items in return request');
+      }
+
+      const priorReturns = await tx.return.findMany({
+        where: {
+          orderId,
+          status: { in: [...EFFECTIVE_RETURN_STATUSES] },
+        },
+        select: {
+          items: { select: { orderItemId: true, quantity: true } },
+        },
+      });
+      const returnedByItem = new Map<string, number>();
+      for (const prior of priorReturns) {
+        for (const item of prior.items) {
+          returnedByItem.set(
+            item.orderItemId,
+            (returnedByItem.get(item.orderItemId) ?? 0) + item.quantity,
+          );
+        }
+      }
+
+      for (const ri of dto.items) {
+        const oi = orderItemMap.get(ri.orderItemId);
+        if (oi == null) throw new BadRequestException(`Order item ${ri.orderItemId} not found in order`);
+        const remaining = oi.quantity - (returnedByItem.get(ri.orderItemId) ?? 0);
+        if (ri.quantity <= 0 || ri.quantity > remaining) {
+          throw new BadRequestException(
+            `Số lượng trả hàng vượt quá số lượng còn lại của sản phẩm ${ri.orderItemId}`,
+          );
+        }
       }
 
       await tx.return.create({
@@ -271,18 +368,30 @@ export class ReturnsService {
       await tx.returnStatusHistory.create({
         data: { id: newId(), returnId, fromStatus: null, toStatus: 'REQUESTED', changedByUserId: userId },
       });
-      return tx.return.findUnique({
-        where: { id: returnId },
-        include: {
-          items: { include: { orderItem: true } },
-          history: { orderBy: { createdAt: 'asc' } },
-          order: { select: { id: true, orderCode: true, status: true, paymentId: true } },
-          shop: { select: { id: true, name: true, slug: true } },
-        },
-      });
+      const notification = await this.notifications.createOrderNotification(
+        order.shop.ownerId,
+        `Yêu cầu trả hàng cho đơn ${order.orderCode}`,
+        'Khách hàng vừa tạo một yêu cầu trả hàng mới.',
+        `/seller/returns?returnId=${returnId}`,
+        tx,
+      );
+      return {
+        row: await tx.return.findUnique({
+          where: { id: returnId },
+          include: {
+            items: { include: { orderItem: true } },
+            history: { orderBy: { createdAt: 'asc' } },
+            order: { select: { id: true, orderCode: true, status: true, paymentId: true } },
+            shop: { select: { id: true, name: true, slug: true } },
+          },
+        }),
+        recipientId: order.shop.ownerId,
+        notification,
+      };
     });
 
-    return serializeReturn(created as ReturnRow);
+    this.publishNotification(created.recipientId, created.notification);
+    return serializeReturn(created.row as ReturnRow);
   }
 
   async getMyReturn(userId: string, returnId: string): Promise<SerializedReturn> {
@@ -322,7 +431,32 @@ export class ReturnsService {
     const ret = await this.loadReturn(returnId);
     if (ret.userId !== userId) throw new NotFoundException('Return not found');
     requireValidTransition(ret.status, 'CANCELLED');
-    await this.transition(returnId, ret.status, 'CANCELLED', userId);
+    const notification = await this.prisma.$transaction(async (tx) => {
+      await tx.return.update({ where: { id: returnId }, data: { status: 'CANCELLED' } });
+      await tx.returnStatusHistory.create({
+        data: {
+          id: newId(),
+          returnId,
+          fromStatus: ret.status as never,
+          toStatus: 'CANCELLED',
+          changedByUserId: userId,
+        },
+      });
+      const shop = await tx.shop.findUnique({
+        where: { id: ret.shopId },
+        select: { ownerId: true },
+      });
+      if (shop == null) throw new NotFoundException('Shop not found');
+      const row = await this.notifications.createOrderNotification(
+        shop.ownerId,
+        `Yêu cầu trả hàng ${returnId} đã hủy`,
+        'Khách hàng đã hủy yêu cầu trả hàng.',
+        `/seller/returns?returnId=${returnId}`,
+        tx,
+      );
+      return { recipientId: shop.ownerId, row };
+    });
+    this.publishNotification(notification.recipientId, notification.row);
     return serializeReturn(await this.loadReturn(returnId));
   }
 
@@ -367,19 +501,45 @@ export class ReturnsService {
     requireValidTransition(ret.status, 'APPROVED');
 
     // Capture the current shop return destination once. Later shop-settings
-    // edits must not change the address already shown to this buyer.
+    // edits must not change the address already shown to this buyer. If the
+    // shop has not configured a return address, fall back to the owner's
+    // default saved address so the buyer always gets a real destination.
     const shop = await this.prisma.shop.findUnique({
       where: { id: shopId },
-      select: { returnAddress: true, returnPhone: true },
+      select: {
+        returnAddress: true,
+        returnPhone: true,
+        owner: {
+          select: {
+            addresses: {
+              orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+              take: 1,
+              select: {
+                streetAddress: true,
+                ward: true,
+                district: true,
+                province: true,
+                phoneNumber: true,
+              },
+            },
+          },
+        },
+      },
     });
+    const destination = resolveShopDestination(shop);
+    if (destination.address == null) {
+      throw new BadRequestException(
+        'Shop chưa cấu hình địa chỉ nhận hàng trả và không có địa chỉ mặc định nào để dùng. Vui lòng cập nhật cài đặt shop trước khi duyệt.',
+      );
+    }
     await this.prisma.$transaction([
       this.prisma.return.update({
         where: { id: returnId },
         data: {
           status: 'APPROVED',
           returnAddressSnapshot: {
-            address: shop?.returnAddress ?? null,
-            phone: shop?.returnPhone ?? null,
+            address: destination.address,
+            phone: destination.phone,
           },
         },
       }),
@@ -394,7 +554,29 @@ export class ReturnsService {
     const ret = await this.loadReturn(returnId);
     if (ret.shopId !== shopId) throw new ForbiddenException('Return does not belong to your shop');
     requireValidTransition(ret.status, 'REJECTED');
-    await this.transition(returnId, ret.status, 'REJECTED', actorId);
+    const notification = await this.transitionWithBuyerNotification(
+      ret,
+      'REJECTED',
+      actorId,
+      'Yêu cầu trả hàng bị từ chối',
+      'Shop đã từ chối yêu cầu trả hàng của bạn.',
+    );
+    this.publishNotification(ret.userId, notification);
+    return serializeReturn(await this.loadReturn(returnId));
+  }
+
+  async cancelShopReturn(shopId: string, returnId: string, actorId: string): Promise<SerializedReturn> {
+    const ret = await this.loadReturn(returnId);
+    if (ret.shopId !== shopId) throw new ForbiddenException('Return does not belong to your shop');
+    requireValidTransition(ret.status, 'CANCELLED');
+    const notification = await this.transitionWithBuyerNotification(
+      ret,
+      'CANCELLED',
+      actorId,
+      'Yêu cầu trả hàng đã bị hủy',
+      'Shop đã hủy yêu cầu trả hàng của bạn.',
+    );
+    this.publishNotification(ret.userId, notification);
     return serializeReturn(await this.loadReturn(returnId));
   }
 
@@ -405,15 +587,29 @@ export class ReturnsService {
     const carrierName = dto.carrierName.trim();
     const trackingCode = dto.trackingCode.trim();
     if (!carrierName || !trackingCode) throw new BadRequestException('carrierName and trackingCode are required');
-    await this.prisma.$transaction([
-      this.prisma.return.update({
+    const notification = await this.prisma.$transaction(async (tx) => {
+      await tx.return.update({
         where: { id: returnId },
         data: { status: 'RETURNING', returnCarrierName: carrierName, returnTrackingCode: trackingCode },
-      }),
-      this.prisma.returnStatusHistory.create({
+      });
+      await tx.returnStatusHistory.create({
         data: { id: newId(), returnId, fromStatus: 'APPROVED', toStatus: 'RETURNING', changedByUserId: userId },
-      }),
-    ]);
+      });
+      const shop = await tx.shop.findUnique({
+        where: { id: ret.shopId },
+        select: { ownerId: true },
+      });
+      if (shop == null) throw new NotFoundException('Shop not found');
+      const row = await this.notifications.createOrderNotification(
+        shop.ownerId,
+        `Khách đã gửi hàng trả ${returnId}`,
+        `${carrierName} · ${trackingCode}`,
+        `/seller/returns?returnId=${returnId}`,
+        tx,
+      );
+      return { recipientId: shop.ownerId, row };
+    });
+    this.publishNotification(notification.recipientId, notification.row);
     return serializeReturn(await this.loadReturn(returnId));
   }
 
@@ -710,6 +906,47 @@ export class ReturnsService {
     return serializeReturn(await this.loadReturn(resultingReturnId));
   }
 
+  private async transitionWithBuyerNotification(
+    ret: ReturnRow,
+    to: 'REJECTED' | 'CANCELLED',
+    actorId: string,
+    title: string,
+    message: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.return.update({
+        where: { id: ret.id },
+        data: { status: to },
+      });
+      await tx.returnStatusHistory.create({
+        data: {
+          id: newId(),
+          returnId: ret.id,
+          fromStatus: ret.status as never,
+          toStatus: to,
+          changedByUserId: actorId,
+        },
+      });
+      return this.notifications.createOrderNotification(
+        ret.userId,
+        title,
+        message,
+        `/returns/${ret.id}`,
+        tx,
+      );
+    });
+  }
+
+  private publishNotification(
+    userId: string,
+    notification: { id: string; type: import('@prisma/client').NotificationType; link: string; createdAt?: Date },
+  ): void {
+    this.userEvents.publishNotificationCreated(
+      userId,
+      this.userEvents.notificationEvent(notification),
+    );
+  }
+
   private async loadReturn(returnId: string): Promise<ReturnRow> {
     const ret = await this.prisma.return.findUnique({
       where: { id: returnId },
@@ -717,7 +954,30 @@ export class ReturnsService {
         items: { include: { orderItem: true } },
         history: { orderBy: { createdAt: 'asc' } },
         order: { select: { id: true, orderCode: true, status: true, paymentId: true } },
-        shop: { select: { id: true, name: true, slug: true } },
+        shop: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            returnAddress: true,
+            returnPhone: true,
+            owner: {
+              select: {
+                addresses: {
+                  orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+                  take: 1,
+                  select: {
+                    streetAddress: true,
+                    ward: true,
+                    district: true,
+                    province: true,
+                    phoneNumber: true,
+                  },
+                },
+              },
+            },
+          },
+        },
         user: { select: { id: true, fullName: true, email: true } },
         refund: true,
       },

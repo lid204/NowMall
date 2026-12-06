@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { EFFECTIVE_RETURN_STATUSES } from '../returns/return-policy.js';
 import { OrdersService } from './orders.service.js';
 
 /** Auto-completes delivered orders after the buyer's 3-day return window. */
@@ -30,6 +31,9 @@ export class OrdersCompletionScheduler {
             { deliveredAt: { lte: deadline } },
             { deliveredAt: null, updatedAt: { lte: deadline } },
           ],
+          returns: {
+            none: { status: { in: [...EFFECTIVE_RETURN_STATUSES] } },
+          },
         },
         select: { id: true },
         take: 500,
@@ -42,6 +46,14 @@ export class OrdersCompletionScheduler {
           await this.orders.completeOrder(row.id, 'SYSTEM_AUTO_COMPLETE');
           completed += 1;
         } catch (error) {
+          if (
+            error instanceof ConflictException &&
+            String(error.message).includes('yêu cầu trả hàng còn hiệu lực')
+          ) {
+            // A return may have been created after the scan but before the row
+            // lock. This is an expected race and is intentionally skipped.
+            continue;
+          }
           failed += 1;
           // Per-order isolation: a single malformed legacy row must not stop
           // other eligible orders from being completed.

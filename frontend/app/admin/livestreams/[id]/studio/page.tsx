@@ -53,32 +53,13 @@ export default function AdminStudioPage({ params }: { params: Promise<{ id: stri
     };
   }, [load]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = () => {
-      void livestreamsApi
-        .get(id)
-        .then((stream) => {
-          if (!cancelled) setLivestream(stream);
-        })
-        .catch(() => {
-          // Keep the last known state during a transient polling failure.
-        });
-    };
-    const timer = window.setInterval(refresh, 3000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [id]);
-
   // Load shops for the filter (best-effort).
   useEffect(() => {
     let cancelled = false;
     adminApi
       .shops()
       .then((s) => {
-        if (!cancelled) setShops(s);
+        if (!cancelled) setShops(s.data);
       })
       .catch(() => {
         if (!cancelled) setShops([]);
@@ -208,11 +189,16 @@ export default function AdminStudioPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
       <StudioShell
-        key={`${livestream.id}:${livestream.status}`}
+        key={livestream.id}
         livestream={livestream}
         products={products}
         onAttach={attach}
         onEnd={end}
+        onStreamStatusChange={(status) =>
+          setLivestream((previous) =>
+            previous == null ? previous : { ...previous, status },
+          )
+        }
         onQueryChange={setSearch}
         canPin={livestream.type === "SUPER"}
         productsError={productsError}

@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { LivestreamsModule } from '../livestreams/livestreams.module.js';
 import { ShopsModule } from '../shops/shops.module.js';
 import { LivestreamGateway } from './livestream.gateway.js';
+import { LivestreamStatusModule } from './livestream-status.module.js';
 import { RealtimeService } from './realtime.service.js';
 import { RedisModule } from './redis.module.js';
 import { WsExceptionFilter } from './ws-exception.filter.js';
@@ -16,6 +17,7 @@ import { WsJwtGuard } from './ws-jwt.guard.js';
     RedisModule,
     LivestreamsModule,
     ShopsModule,
+    LivestreamStatusModule,
   ],
   providers: [RealtimeService, LivestreamGateway, WsJwtGuard, WsExceptionFilter],
   exports: [RealtimeService],

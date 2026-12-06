@@ -234,7 +234,7 @@ describe('Livestream realtime (e2e)', () => {
     good.disconnect();
   }, 15_000);
 
-  it('WS: SCHEDULED join rejected; LIVE join/leaves track viewer-count (Set semantics)', async () => {
+  it('WS: SCHEDULED join watches without presence; LIVE join/leaves track viewer-count (Set semantics)', async () => {
     const sched = await request(app.getHttpServer())
       .post(`/seller/shops/${seller.shopId}/livestreams`)
       .set(authHeader(seller))
@@ -245,12 +245,21 @@ describe('Livestream realtime (e2e)', () => {
     const client = connectLive(user.token);
     await once(client, 'connect', 5000);
 
-    // SCHEDULED → NOT_LIVE.
-    const gated: ClientSocket = client;
-    const errP = once(gated, 'live:error', 5000);
-    gated.emit('live:join', { livestreamId: schedId });
-    const gatedPayload = (await errP) as { code: string };
-    expect(gatedPayload.code).toBe('NOT_LIVE');
+    // SCHEDULED → room watcher only, no Redis presence/viewer count.
+    const gatedAck = await new Promise<{
+      livestreamId: string;
+      status: string;
+      watching: boolean;
+      viewerCount: number | null;
+    }>((resolve) => {
+      client.emit('live:join', { livestreamId: schedId }, resolve);
+    });
+    expect(gatedAck).toMatchObject({
+      livestreamId: schedId,
+      status: 'SCHEDULED',
+      watching: false,
+      viewerCount: null,
+    });
 
     // Start it and exercise join/leave.
     await request(app.getHttpServer())

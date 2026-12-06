@@ -38,8 +38,15 @@ export class FinanceService {
           reference: args.reference ?? null,
         },
       });
-    } catch {
-      // Unique constraint race — ignore
+    } catch (error: unknown) {
+      // Concurrent callbacks may race on the unique
+      // (paymentId, orderId, type) key. That duplicate is the only expected
+      // idempotency outcome; every other database failure must abort the
+      // surrounding payment transaction so no financial write is lost.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return;
+      }
+      throw error;
     }
   }
 
@@ -96,10 +103,9 @@ export class FinanceService {
     const c = client as PrismaService | undefined;
     const readClient = c ?? this.prisma;
 
-    const [existingPlatformFee, existingSettlement, txnCount] = await Promise.all([
+    const [existingPlatformFee, existingSettlement] = await Promise.all([
       readClient.platformFee.findUnique({ where: { orderId: args.orderId } }),
       readClient.sellerSettlement.findUnique({ where: { orderId: args.orderId } }),
-      readClient.financialTransaction.count({ where: { orderId: args.orderId } }),
     ]);
 
     const productAmount = new Prisma.Decimal(args.snapshot.productAmount ?? '0');
@@ -145,21 +151,25 @@ export class FinanceService {
       });
     }
 
-    if (txnCount < 2) {
-      await this.financialTxnsForShop(
-        {
-          paymentId: args.paymentId,
-          orderId: args.orderId,
-          productAmount,
-          sellerDiscount,
-          adminDiscount,
-          shippingFee,
-          shippingDiscount,
-          customerPaid,
-          platformFee,
-        },
-        client,
-      );
-    }
+    // Always re-ensure the finance ledger rows. Every type inside
+    // `financialTxnsForShop` is `upsertOnce`-idempotent on
+    // paymentId+orderId+type, so this is safe to run repeatedly and repairs
+    // partial writes (e.g. an order with some ledger rows but a missing
+    // SELLER_SETTLEMENT row would previously never be repaired, leaving the
+    // seller's escrow hold permanently uncredited).
+    await this.financialTxnsForShop(
+      {
+        paymentId: args.paymentId,
+        orderId: args.orderId,
+        productAmount,
+        sellerDiscount,
+        adminDiscount,
+        shippingFee,
+        shippingDiscount,
+        customerPaid,
+        platformFee,
+      },
+      client,
+    );
   }
 }

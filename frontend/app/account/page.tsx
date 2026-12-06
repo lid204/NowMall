@@ -126,8 +126,11 @@ export default function AccountPage() {
             <Button type="submit" loading={saving}>
               Lưu thay đổi
             </Button>
-            <LinkButton href="/orders" variant="outline">
-              Đơn hàng của tôi
+            <LinkButton
+              href={me.role === "USER" ? "/orders" : me.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"}
+              variant="outline"
+            >
+              {me.role === "USER" ? "Đơn hàng của tôi" : me.role === "SELLER" ? "Khu vực bán hàng" : "Khu vực quản trị"}
             </LinkButton>
           </div>
         </form>
@@ -138,18 +141,30 @@ export default function AccountPage() {
       </Card>
 
       <Card className="flex flex-wrap gap-2 p-4">
-        <LinkButton href="/reviews/me" variant="ghost" size="sm">
-          Đánh giá của tôi
-        </LinkButton>
-        <LinkButton href="/returns/me" variant="ghost" size="sm">
-          Trả hàng
-        </LinkButton>
-        <LinkButton href="/cart" variant="ghost" size="sm">
-          Giỏ hàng
-        </LinkButton>
-        <LinkButton href="/livestreams" variant="ghost" size="sm">
-          Livestream
-        </LinkButton>
+        {me.role === "USER" ? (
+          <>
+            <LinkButton href="/returns/me" variant="ghost" size="sm">
+              Trả hàng
+            </LinkButton>
+            <LinkButton href="/cart" variant="ghost" size="sm">
+              Giỏ hàng
+            </LinkButton>
+            <LinkButton href="/orders" variant="ghost" size="sm">
+              Đơn hàng
+            </LinkButton>
+            <LinkButton href="/livestreams" variant="ghost" size="sm">
+              Livestream
+            </LinkButton>
+          </>
+        ) : (
+          <LinkButton
+            href={me.role === "SELLER" ? "/seller/dashboard" : "/admin/dashboard"}
+            variant="outline"
+            size="sm"
+          >
+            {me.role === "SELLER" ? "Khu vực bán hàng" : "Khu vực quản trị"}
+          </LinkButton>
+        )}
       </Card>
     </div>
   );

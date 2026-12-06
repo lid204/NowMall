@@ -51,6 +51,12 @@ export class SellerReturnsController {
     return this.returnsService.rejectReturn(shopId, id, user.userId);
   }
 
+  @Patch(':id/cancel')
+  async cancel(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
+    const shopId = await this.requireShopId(user.userId);
+    return this.returnsService.cancelShopReturn(shopId, id, user.userId);
+  }
+
   @Patch(':id/received')
   async received(@CurrentUser() user: AuthUserPayload, @Param('id') id: string) {
     const shopId = await this.requireShopId(user.userId);

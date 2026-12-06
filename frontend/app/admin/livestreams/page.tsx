@@ -16,8 +16,10 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
   adminLivestreamsApi,
+  livestreamReportsApi,
   livestreamsApi,
   type Livestream,
+  type LivestreamReport,
 } from "../../../lib/api";
 import { errMsg, fmtDateTime, LIVESTREAM_STATUS_LABELS, statusLabel } from "../../../lib/format";
 import {
@@ -52,7 +54,14 @@ const LABELS: Record<FilterKey, string> = {
   ENDED: "Đã kết thúc",
 };
 
-type TabKey = "super" | "sellers";
+type TabKey = "super" | "sellers" | "reports";
+
+const REPORT_REASON_LABELS: Record<string, string> = {
+  ADULT_OFFENSIVE: "Nội dung 18+ / Phản cảm",
+  HATE_EXTREMISM: "Ngôn từ thù ghét / Cực đoan",
+  SCAM_PROHIBITED: "Lừa đảo / Hàng cấm",
+  OTHER: "Khác",
+};
 
 export default function AdminSuperLivestreamsPage() {
   const { push } = useToast();
@@ -61,8 +70,10 @@ export default function AdminSuperLivestreamsPage() {
 
   const [rows, setRows] = useState<Livestream[] | null>(null);
   const [sellerRows, setSellerRows] = useState<Livestream[] | null>(null);
+  const [reports, setReports] = useState<LivestreamReport[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingSellers, setLoadingSellers] = useState(false);
+  const [loadingReports, setLoadingReports] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
@@ -96,6 +107,19 @@ export default function AdminSuperLivestreamsPage() {
       setSellerRows([]);
     } finally {
       setLoadingSellers(false);
+    }
+  }, []);
+
+  const loadReports = useCallback(async () => {
+    setLoadingReports(true);
+    try {
+      setReports(await livestreamReportsApi.adminList("PENDING"));
+      setError(null);
+    } catch (err: unknown) {
+      setError(errMsg(err, "Không tải được báo cáo vi phạm."));
+      setReports([]);
+    } finally {
+      setLoadingReports(false);
     }
   }, []);
 
@@ -179,6 +203,23 @@ export default function AdminSuperLivestreamsPage() {
     }
   };
 
+  const resolveReport = async (id: string, action: "FORCE_END" | "DISMISS") => {
+    setBusyId(id);
+    try {
+      const result = await livestreamReportsApi.resolve(id, action);
+      push("success", action === "FORCE_END" ? "Đã dừng livestream khẩn cấp." : "Đã bỏ qua báo cáo.");
+      setReports((current) => current?.filter((row) => row.id !== result.id) ?? []);
+      if (action === "FORCE_END") {
+        setRows((current) => current?.map((row) => row.id === result.livestreamId ? { ...row, status: "ENDED" } : row) ?? []);
+        setSellerRows((current) => current?.map((row) => row.id === result.livestreamId ? { ...row, status: "ENDED" } : row) ?? []);
+      }
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Không thể xử lý báo cáo."));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -208,12 +249,14 @@ export default function AdminSuperLivestreamsPage() {
         items={[
           { key: "super", label: "Super Live" },
           { key: "sellers", label: "Livestream của seller" },
+          { key: "reports", label: `Báo cáo vi phạm${reports != null && reports.length > 0 ? ` (${reports.length})` : ""}` },
         ]}
         active={tab}
         onChange={(k) => {
           const next = k as TabKey;
           setTab(next);
           if (next === "sellers" && sellerRows == null) void loadSellerLives();
+          if (next === "reports" && reports == null) void loadReports();
         }}
       />
 
@@ -349,7 +392,7 @@ export default function AdminSuperLivestreamsPage() {
             </ul>
           )}
         </>
-      ) : (
+      ) : tab === "sellers" ? (
         <>
           <Alert tone="info">
             Quản trị viên theo dõi và dừng khẩn cấp livestream của seller. Việc ghim sản phẩm và trả lời bình luận
@@ -422,6 +465,47 @@ export default function AdminSuperLivestreamsPage() {
                           Xem lại
                         </Link>
                       )}
+                    </div>
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        <>
+          <Alert tone="warning">
+            Hàng đợi chỉ hiển thị báo cáo đang chờ xử lý. “Dừng Live khẩn cấp” kết thúc phiên phát ngay và đánh dấu báo cáo đã giải quyết.
+          </Alert>
+          {loadingReports ? (
+            <LoadingState label="Đang tải báo cáo vi phạm..." />
+          ) : (reports ?? []).length === 0 ? (
+            <EmptyState title="Không có báo cáo đang chờ" description="Các báo cáo mới từ người xem sẽ xuất hiện tại đây." icon="✓" />
+          ) : (
+            <ul className="space-y-3">
+              {(reports ?? []).map((report) => (
+                <li key={report.id}>
+                  <Card className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-medium text-zinc-900 dark:text-zinc-100">{report.livestream?.title ?? report.livestreamId}</p>
+                          <Badge tone={report.livestream?.status === "LIVE" ? "error" : "neutral"}>{report.livestream?.status ?? "—"}</Badge>
+                          {report.livestream?.shop != null && <Badge tone="neutral">{report.livestream.shop.name}</Badge>}
+                        </div>
+                        <p className="mt-2 text-sm font-medium text-red-700 dark:text-red-300">{REPORT_REASON_LABELS[report.reason] ?? report.reason}</p>
+                        {report.description != null && report.description !== "" && <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-700 dark:text-zinc-300">{report.description}</p>}
+                        <p className="mt-2 text-xs text-zinc-500">Người báo cáo: {report.reporter?.email ?? report.reporterId} · {fmtDateTime(report.createdAt)}</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-900">
+                      <Link href={`/livestreams/${report.livestreamId}`} className="inline-flex h-8 items-center justify-center rounded-lg border border-zinc-300 px-3 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900">Xem phòng</Link>
+                      {report.livestream?.status === "LIVE" ? (
+                        <Button variant="danger" size="sm" loading={busyId === report.id} disabled={busyId != null} onClick={() => void resolveReport(report.id, "FORCE_END")}>Dừng Live khẩn cấp</Button>
+                      ) : report.livestream?.status === "ENDED" ? (
+                        <Button variant="outline" size="sm" loading={busyId === report.id} disabled={busyId != null} onClick={() => void resolveReport(report.id, "FORCE_END")}>Đánh dấu đã xử lý</Button>
+                      ) : null}
+                      <Button variant="outline" size="sm" loading={busyId === report.id} disabled={busyId != null} onClick={() => void resolveReport(report.id, "DISMISS")}>Bỏ qua</Button>
                     </div>
                   </Card>
                 </li>

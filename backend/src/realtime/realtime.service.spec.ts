@@ -45,9 +45,17 @@ describe('RealtimeService', () => {
     vi.clearAllMocks();
   });
 
-  it('joinRoom rejects SCHEDULED (no presence recorded)', async () => {
+  it('joinRoom watches SCHEDULED without recording presence', async () => {
     ctx.livestreams.requireLivestream.mockResolvedValue({ id: 'ls', status: 'SCHEDULED' });
-    await expect(ctx.service.joinRoom('ls', 'u1')).rejects.toMatchObject({ code: 'NOT_LIVE' });
+    ctx.livestreams.listPinnedIds.mockResolvedValue(['p1']);
+    await expect(ctx.service.joinRoom('ls', 'u1')).resolves.toEqual({
+      status: 'SCHEDULED',
+      watching: false,
+      viewerCount: null,
+      likeCount: null,
+      pinnedProductId: 'p1',
+      pinnedProductIds: ['p1'],
+    });
     expect(ctx.redis.addViewer).not.toHaveBeenCalled();
   });
 
@@ -64,7 +72,14 @@ describe('RealtimeService', () => {
     const out = await ctx.service.joinRoom('ls', 'u1');
     expect(ctx.redis.addViewer).toHaveBeenCalledWith('ls', 'u1');
     expect(ctx.livestreams.reconcileRoomCache).toHaveBeenCalledWith('ls');
-    expect(out).toEqual({ viewerCount: 3, likeCount: 7, pinnedProductId: null, pinnedProductIds: [] });
+    expect(out).toEqual({
+      status: 'LIVE',
+      watching: true,
+      viewerCount: 3,
+      likeCount: 7,
+      pinnedProductId: null,
+      pinnedProductIds: [],
+    });
   });
 
   it('sendComment: 6th message in 10s rejected (rate-limit)', async () => {
@@ -176,6 +191,8 @@ describe('RealtimeService', () => {
     });
     const out = await ctx.service.joinRoom('ls', 'u1');
     expect(out).toEqual({
+      status: 'LIVE',
+      watching: true,
       viewerCount: 2,
       likeCount: 3,
       pinnedProductId: 'p42',
@@ -206,9 +223,17 @@ describe('RealtimeService', () => {
     expect(out.pinnedProductIds).toEqual(['p1']);
   });
 
-  it('joinRoom rejects non-LIVE (Phase D1)', async () => {
+  it('joinRoom on ENDED returns final status without joining presence', async () => {
     ctx.livestreams.requireLivestream.mockResolvedValue({ id: 'ls', status: 'ENDED' });
-    await expect(ctx.service.joinRoom('ls', 'u1')).rejects.toMatchObject({ code: 'NOT_LIVE' });
+    ctx.livestreams.listPinnedIds.mockResolvedValue([]);
+    await expect(ctx.service.joinRoom('ls', 'u1')).resolves.toEqual({
+      status: 'ENDED',
+      watching: false,
+      viewerCount: null,
+      likeCount: null,
+      pinnedProductId: null,
+      pinnedProductIds: [],
+    });
     expect(ctx.redis.addViewer).not.toHaveBeenCalled();
   });
 

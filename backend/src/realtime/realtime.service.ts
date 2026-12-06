@@ -56,12 +56,27 @@ export class RealtimeService {
     userId: string,
     socketId?: string,
   ): Promise<{
+    status: 'SCHEDULED' | 'LIVE' | 'ENDED';
+    watching: boolean;
     viewerCount: number | null;
     likeCount: number | null;
     pinnedProductId: string | null;
     pinnedProductIds: string[] | null;
   }> {
-    await this.requireLiveStream(livestreamId);
+    const stream = await this.livestreams.requireLivestream(livestreamId);
+    if (stream.status !== 'LIVE') {
+      // A SCHEDULED/ENDED room is status-watch only: the socket may receive
+      // lifecycle broadcasts, but it is never counted as a viewer.
+      const pinnedProductIds = await this.livestreams.listPinnedIds(livestreamId);
+      return {
+        status: stream.status,
+        watching: false,
+        viewerCount: null,
+        likeCount: null,
+        pinnedProductId: pinnedProductIds[0] ?? null,
+        pinnedProductIds,
+      };
+    }
     // SADD socket + SADD unique userId in one step: multi-tab joins bump the
     // socket SET only; viewerCount is SCARD of the userId SET (unique users).
     const viewerCount =
@@ -79,6 +94,8 @@ export class RealtimeService {
         ? await this.redis.getRoomState(livestreamId)
         : cached;
     return {
+      status: 'LIVE',
+      watching: true,
       viewerCount,
       likeCount: state.likeCount,
       pinnedProductId: state.pinnedProductId,

@@ -1,238 +1,204 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SellerAnalyticsService, resolveDateRange } from './seller-analytics.service.js';
+import { SellerAnalyticsService, resolveAnalyticsPeriod } from './seller-analytics.service.js';
 
-function makeShop(overrides: Record<string, unknown> = {}) {
+function makePrisma() {
   return {
-    id: 'shop1',
-    ownerId: 's1',
-    name: 'Shop 1',
-    slug: 'shop-1',
-    description: null,
-    logo: null,
-    status: 'ACTIVE',
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    ...overrides,
+    sellerSettlement: { findMany: vi.fn() },
   };
 }
 
-function makeShopsService(shopBySeller: Record<string, Record<string, unknown> | null>) {
+function makeShops() {
   return {
-    requireShopByOwnerId: vi.fn(async (sellerId: string) => {
-      const shop = shopBySeller[sellerId];
-      if (shop == null) throw new NotFoundException('Shop not found for seller');
-      return shop;
+    requireShopByOwnerId: vi.fn(async (userId: string) => {
+      if (userId === 'missing') throw new NotFoundException('Shop not found for seller');
+      return {
+        id: userId === 'seller-b' ? 'shop-b' : 'shop-a',
+        ownerId: userId,
+        name: 'Shop A',
+        slug: 'shop-a',
+      };
     }),
   };
 }
 
-function makePrisma() {
+function settlement(
+  overrides: Partial<{
+    grossAmount: Prisma.Decimal;
+    platformFee: Prisma.Decimal;
+    sellerAmount: Prisma.Decimal;
+    createdAt: Date;
+    items: { productId: string; productName: string; quantity: number; subtotal: Prisma.Decimal }[];
+  }> = {},
+) {
   return {
+    grossAmount: overrides.grossAmount ?? new Prisma.Decimal('100000.00'),
+    platformFee: overrides.platformFee ?? new Prisma.Decimal('5000.00'),
+    sellerAmount: overrides.sellerAmount ?? new Prisma.Decimal('95000.00'),
     order: {
-      aggregate: vi.fn(),
-      count: vi.fn(),
-      groupBy: vi.fn(),
-      findMany: vi.fn(),
-    },
-    product: { count: vi.fn() },
-    inventory: {
-      aggregate: vi.fn(),
-      findMany: vi.fn(),
-    },
-    // orderItem groupBy used via fetchTopProducts; provide orderItem only if needed
-    orderItem: {
-      groupBy: vi.fn(),
-      findMany: vi.fn(),
+      createdAt: overrides.createdAt ?? new Date(),
+      items: overrides.items ?? [
+        {
+          productId: 'p1',
+          productName: 'Product 1',
+          quantity: 1,
+          subtotal: new Prisma.Decimal('100000.00'),
+        },
+      ],
     },
   };
 }
 
-function seedSuccessMocks(prisma: ReturnType<typeof makePrisma>) {
-  prisma.order.aggregate.mockResolvedValue({ _sum: { totalAmount: new Prisma.Decimal('1250000.00') } });
-  prisma.order.count.mockResolvedValue(7);
-  prisma.order.groupBy.mockResolvedValue([
-    { status: 'PREPARING', _count: 2 },
-    { status: 'DELIVERED', _count: 5 },
-  ]);
-  prisma.product.count.mockResolvedValue(10);
-  prisma.inventory.aggregate.mockResolvedValue({ _sum: { quantity: 320 } });
-  prisma.inventory.findMany.mockResolvedValue([
-    { productId: 'p1', quantity: 3, product: { name: 'Low A' } },
-    { productId: 'p2', quantity: 5, product: { name: 'Low B' } },
-  ]);
-  (prisma.orderItem.groupBy as ReturnType<typeof vi.fn>).mockResolvedValue([
-    {
-      productId: 'p1',
-      productName: 'Top A',
-      _sum: { quantity: 12, subtotal: new Prisma.Decimal('1200000.00') },
-    },
-    {
-      productId: 'p2',
-      productName: 'Top B',
-      _sum: { quantity: 4, subtotal: new Prisma.Decimal('200000.00') },
-    },
-  ]);
-  prisma.order.findMany.mockResolvedValue([
-    { totalAmount: new Prisma.Decimal('1000000.00'), createdAt: new Date('2026-09-20T10:00:00Z') },
-    { totalAmount: new Prisma.Decimal('250000.00'), createdAt: new Date('2026-09-21T10:00:00Z') },
-  ]);
-}
-
 describe('SellerAnalyticsService', () => {
   let prisma: ReturnType<typeof makePrisma>;
-  let shops: ReturnType<typeof makeShopsService>;
+  let shops: ReturnType<typeof makeShops>;
   let service: SellerAnalyticsService;
 
   beforeEach(() => {
     prisma = makePrisma();
-    shops = makeShopsService({ s1: makeShop(), s2: makeShop({ id: 'shop2', ownerId: 's2' }) });
+    shops = makeShops();
     service = new SellerAnalyticsService(prisma as never, shops as never);
-    vi.clearAllMocks();
   });
 
-  it('returns full analytics for own shop', async () => {
-    seedSuccessMocks(prisma);
-    const r = await service.get('s1', { period: '30d' });
-    expect(r.shop.id).toBe('shop1');
-    expect(r.revenue.total).toBe('1250000.00');
-    expect(r.orders.total).toBe(7);
-    expect(r.orders.byStatus.PREPARING).toBe(2);
-    expect(r.orders.byStatus.DELIVERED).toBe(5);
-    expect(r.orders.byStatus.PACKED).toBe(0); // missing status defaults to 0
-    expect(r.products.total).toBe(10);
-    expect(r.products.inventory.totalQuantity).toBe(320);
-    expect(r.products.inventory.lowStock).toBe(2);
-    expect(r.topProducts).toHaveLength(2);
-    expect(r.topProducts[0].productId).toBe('p1');
-    expect(r.revenue.series).toHaveLength(2);
-  });
-
-  it('throws 404 for seller without shop', async () => {
-    shops = makeShopsService({});
-    service = new SellerAnalyticsService(prisma as never, shops as never);
-    await expect(service.get('unknown', {})).rejects.toThrow(NotFoundException);
-  });
-
-  it('restricts every query to own shopId (A/B isolation)', async () => {
-    seedSuccessMocks(prisma);
-    await service.get('s1', { period: '7d' });
-    // order revenue aggregate must be filtered by own shopId and exclude CANCELLED
-    expect(prisma.order.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          shopId: 'shop1',
-          status: { not: 'CANCELLED' },
-        }),
+  it('uses paid settlement snapshots as the finance source of truth', async () => {
+    prisma.sellerSettlement.findMany.mockResolvedValue([
+      settlement(),
+      settlement({
+        grossAmount: new Prisma.Decimal('250000.00'),
+        platformFee: new Prisma.Decimal('12500.00'),
+        sellerAmount: new Prisma.Decimal('237500.00'),
+        items: [
+          {
+            productId: 'p2',
+            productName: 'Product 2',
+            quantity: 2,
+            subtotal: new Prisma.Decimal('250000.00'),
+          },
+        ],
       }),
-    );
-    expect(prisma.product.count).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ shopId: 'shop1' }) }),
-    );
-
-    // Seller B → different shopId
-    prisma.order.aggregate.mockClear();
-    prisma.product.count.mockClear();
-    await service.get('s2', { period: '7d' });
-    expect(prisma.order.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ shopId: 'shop2' }) }),
-    );
-    expect(prisma.product.count).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ shopId: 'shop2' }) }),
-    );
-  });
-
-  it('revenue excludes CANCELLED and uses Order.totalAmount', async () => {
-    seedSuccessMocks(prisma);
-    await service.get('s1', {});
-    const revenueCall = (prisma.order.aggregate as ReturnType<typeof vi.fn>).mock.calls[0][0] as {
-      where: Record<string, unknown>;
-      _sum: Record<string, boolean>;
-    };
-    expect(revenueCall.where.status).toEqual({ not: 'CANCELLED' });
-    expect(revenueCall._sum.totalAmount).toBe(true);
-    // revenue series also excludes CANCELLED
-    expect(prisma.order.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ status: { not: 'CANCELLED' } }),
-      }),
-    );
-  });
-
-  it('top products query is scoped to shopId via order relation', async () => {
-    seedSuccessMocks(prisma);
-    await service.get('s1', { period: '7d' });
-    expect(prisma.orderItem.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          order: expect.objectContaining({ shopId: 'shop1' }),
-        }),
-      }),
-    );
-  });
-
-  it('falls back to findMany aggregation when groupBy relation filter unsupported', async () => {
-    seedSuccessMocks(prisma);
-    (prisma.orderItem.groupBy as ReturnType<typeof vi.fn>).mockRejectedValue(
-      new Error('relation filter not supported'),
-    );
-    prisma.orderItem.findMany.mockResolvedValue([
-      { productId: 'p1', productName: 'Top A', quantity: 2, subtotal: new Prisma.Decimal('200000.00') },
-      { productId: 'p1', productName: 'Top A', quantity: 3, subtotal: new Prisma.Decimal('300000.00') },
     ]);
-    const r = await service.get('s1', {});
-    expect(prisma.orderItem.findMany).toHaveBeenCalled();
-    expect(r.topProducts).toHaveLength(1);
-    expect(r.topProducts[0].quantitySold).toBe(5);
-    expect(r.topProducts[0].revenue).toBe('500000.00');
-  });
 
-  it('returns empty analytics when no data', async () => {
-    prisma.order.aggregate.mockResolvedValue({ _sum: { totalAmount: null } });
-    prisma.order.count.mockResolvedValue(0);
-    prisma.order.groupBy.mockResolvedValue([]);
-    prisma.product.count.mockResolvedValue(0);
-    prisma.inventory.aggregate.mockResolvedValue({ _sum: { quantity: null } });
-    prisma.inventory.findMany.mockResolvedValue([]);
-    (prisma.orderItem.groupBy as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    prisma.order.findMany.mockResolvedValue([]);
+    const result = await service.get('seller-a', { period: '30d' });
 
-    const r = await service.get('s1', {});
-    expect(r.revenue.total).toBe('0.00');
-    expect(r.orders.total).toBe(0);
-    expect(r.products.total).toBe(0);
-    expect(r.topProducts).toEqual([]);
-    expect(r.revenue.series).toEqual([]);
-  });
-
-  it('low stock uses threshold <= 5', async () => {
-    seedSuccessMocks(prisma);
-    await service.get('s1', {});
-    expect(prisma.inventory.findMany).toHaveBeenCalledWith(
+    expect(result.totals).toEqual({
+      gmv: '350000.00',
+      platformFee: '17500.00',
+      netRevenue: '332500.00',
+    });
+    expect(prisma.sellerSettlement.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ quantity: { lte: 5 } }),
+        where: expect.objectContaining({
+          shopId: 'shop-a',
+          status: { in: ['PENDING', 'READY', 'SETTLED'] },
+          order: expect.objectContaining({
+            status: { not: 'CANCELLED' },
+            payment: { status: 'SUCCESS' },
+            createdAt: expect.objectContaining({ gte: expect.any(Date), lte: expect.any(Date) }),
+          }),
+        }),
       }),
     );
   });
 
-  it('resolveDateRange: custom missing from/to → 400', () => {
-    expect(() => resolveDateRange('custom', undefined, '2026-09-24')).toThrow(BadRequestException);
+  it('zero-fills the selected 7-day range and aggregates net revenue by day', async () => {
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    prisma.sellerSettlement.findMany.mockResolvedValue([
+      settlement({ sellerAmount: new Prisma.Decimal('100.00'), createdAt: yesterday }),
+      settlement({ sellerAmount: new Prisma.Decimal('50.00'), createdAt: yesterday }),
+    ]);
+
+    const result = await service.get('seller-a', { period: '7d' });
+
+    expect(result.dailyNetRevenue).toHaveLength(7);
+    expect(result.dailyNetRevenue.filter((row) => row.netRevenue !== '0.00')).toHaveLength(1);
+    expect(result.dailyNetRevenue.find((row) => row.netRevenue === '150.00')).toBeDefined();
   });
 
-  it('resolveDateRange: from > to → 400', () => {
-    expect(() => resolveDateRange('custom', '2026-09-25', '2026-09-24')).toThrow(BadRequestException);
+  it('ranks the top five products by revenue and aggregates quantity', async () => {
+    prisma.sellerSettlement.findMany.mockResolvedValue([
+      settlement({
+        items: [
+          { productId: 'p1', productName: 'A', quantity: 1, subtotal: new Prisma.Decimal('20.00') },
+          { productId: 'p2', productName: 'B', quantity: 2, subtotal: new Prisma.Decimal('80.00') },
+          { productId: 'p1', productName: 'A', quantity: 3, subtotal: new Prisma.Decimal('60.00') },
+          { productId: 'p3', productName: 'C', quantity: 1, subtotal: new Prisma.Decimal('50.00') },
+          { productId: 'p4', productName: 'D', quantity: 1, subtotal: new Prisma.Decimal('40.00') },
+          { productId: 'p5', productName: 'E', quantity: 1, subtotal: new Prisma.Decimal('30.00') },
+          { productId: 'p6', productName: 'F', quantity: 1, subtotal: new Prisma.Decimal('10.00') },
+        ],
+      }),
+    ]);
+
+    const result = await service.get('seller-a', { period: '30d' });
+
+    expect(result.topProducts).toHaveLength(5);
+    expect(result.topProducts[0]).toEqual({
+      productId: 'p1',
+      productName: 'A',
+      quantitySold: 4,
+      revenue: '80.00',
+    });
+    expect(result.topProducts[1].productId).toBe('p2');
+    expect(result.topProducts.map((row) => row.productId)).not.toContain('p6');
   });
 
-  it('resolveDateRange: today gives start/end of day', () => {
-    const { gte, lte, preset } = resolveDateRange('today', undefined, undefined);
-    expect(preset).toBe('today');
-    expect(gte.getHours()).toBe(0);
-    expect(lte.getHours()).toBe(23);
-    expect(gte <= lte).toBe(true);
+  it('supports all-time reporting without a createdAt filter', async () => {
+    prisma.sellerSettlement.findMany.mockResolvedValue([
+      settlement({ createdAt: new Date('2020-01-02T00:00:00.000Z') }),
+      settlement({ createdAt: new Date('2026-11-01T00:00:00.000Z') }),
+    ]);
+
+    const result = await service.get('seller-a', { period: 'all' });
+    const args = prisma.sellerSettlement.findMany.mock.calls[0][0];
+
+    expect(args.where.order).not.toHaveProperty('createdAt');
+    expect(result.period.preset).toBe('all');
+    expect(result.period.from).toBe('2020-01-02T00:00:00.000Z');
+    expect(result.dailyNetRevenue).toHaveLength(2);
   });
 
-  it('resolveDateRange: invalid period → 400', () => {
-    expect(() => resolveDateRange('year', undefined, undefined)).toThrow(BadRequestException);
+  it('returns zero totals and an appropriate empty series', async () => {
+    prisma.sellerSettlement.findMany.mockResolvedValue([]);
+
+    const ranged = await service.get('seller-a', { period: '7d' });
+    const allTime = await service.get('seller-a', { period: 'all' });
+
+    expect(ranged.totals).toEqual({ gmv: '0.00', platformFee: '0.00', netRevenue: '0.00' });
+    expect(ranged.dailyNetRevenue).toHaveLength(7);
+    expect(allTime.dailyNetRevenue).toEqual([]);
+    expect(allTime.period.from).toBeNull();
+    expect(allTime.topProducts).toEqual([]);
+  });
+
+  it('isolates seller shops and rejects a seller without a shop', async () => {
+    prisma.sellerSettlement.findMany.mockResolvedValue([]);
+
+    await service.get('seller-b', { period: '30d' });
+    expect(prisma.sellerSettlement.findMany.mock.calls[0][0].where.shopId).toBe('shop-b');
+
+    await expect(service.get('missing', {})).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('resolveAnalyticsPeriod', () => {
+  const now = new Date('2026-11-19T12:00:00.000Z');
+
+  it('defaults to 30 days inclusive', () => {
+    const result = resolveAnalyticsPeriod(undefined, now);
+    expect(result.preset).toBe('30d');
+    expect(result.from).not.toBeNull();
+    expect(result.to).toBe(now);
+  });
+
+  it('accepts 7d and all', () => {
+    expect(resolveAnalyticsPeriod('7d', now).preset).toBe('7d');
+    expect(resolveAnalyticsPeriod('all', now).from).toBeNull();
+  });
+
+  it('rejects unsupported periods', () => {
+    expect(() => resolveAnalyticsPeriod('90d', now)).toThrow(BadRequestException);
   });
 });

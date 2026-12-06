@@ -4,6 +4,7 @@ import {
   MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
@@ -12,13 +13,17 @@ import { Server, Socket } from 'socket.io';
 import type { AuthUserPayload } from '../auth/decorators/current-user.decorator.js';
 import { TokenService } from '../auth/token.service.js';
 import { liveRoomName } from './realtime.constants.js';
+import { LivestreamStatusPublisher } from './livestream-status.publisher.js';
 import { RealtimeService } from './realtime.service.js';
 import { LikeDto, LivestreamRoomDto, PinProductDto, SendCommentDto, SendReplyDto, UnpinProductDto } from './realtime.dto.js';
 import { RedisService } from './redis.service.js';
 import { WsExceptionFilter } from './ws-exception.filter.js';
 import { WsJwtGuard } from './ws-jwt.guard.js';
+import { resolveCorsOrigins } from '../config/cors-origin.js';
 
-type AuthedSocket = Socket & { data: { user: AuthUserPayload; livestreamId?: string } };
+type AuthedSocket = Socket & {
+  data: { user: AuthUserPayload; livestreamId?: string; presence?: boolean };
+};
 
 /**
  * Phase 9 — Socket.IO gateway (namespace /live).
@@ -31,14 +36,16 @@ type AuthedSocket = Socket & { data: { user: AuthUserPayload; livestreamId?: str
 @WebSocketGateway({
   namespace: '/live',
   cors: {
-    origin: ['http://localhost:3000', 'http://127.0.0.1:3000'],
+    origin: resolveCorsOrigins(),
     credentials: true,
   },
 })
 @UseGuards(WsJwtGuard)
 @UseFilters(WsExceptionFilter)
 @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }))
-export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class LivestreamGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   private readonly logger = new Logger(LivestreamGateway.name);
 
   @WebSocketServer()
@@ -48,7 +55,14 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     private readonly realtime: RealtimeService,
     private readonly redis: RedisService,
     private readonly tokenService: TokenService,
+    private readonly statusPublisher: LivestreamStatusPublisher,
   ) {}
+
+  afterInit(server: Server): void {
+    // LivestreamsService publishes lifecycle events through this bridge, so
+    // the publisher needs the /live server that Nest creates for this gateway.
+    this.statusPublisher.attach(server);
+  }
 
   /**
    * Handshake auth happens here (guards do not run on connection hooks):
@@ -87,7 +101,7 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
       return;
     }
     const uid = user?.userId ?? (await this.redis.readConnection(client.id))?.userId ?? null;
-    if (uid != null) {
+    if (uid != null && client.data.presence !== false) {
       const count = await this.realtime.leaveRoom(livestreamId, uid, client.id);
       if (count != null) {
         this.server.to(liveRoomName(livestreamId)).emit('live:viewer-count', {
@@ -106,6 +120,9 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     @ConnectedSocket() client: AuthedSocket,
     @MessageBody() dto: LivestreamRoomDto,
   ): Promise<{
+    livestreamId: string;
+    status: 'SCHEDULED' | 'LIVE' | 'ENDED';
+    watching: boolean;
     viewerCount: number | null;
     likeCount: number | null;
     pinnedProductId: string | null;
@@ -116,24 +133,47 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     if (client.data.livestreamId != null && client.data.livestreamId !== dto.livestreamId) {
       const prev = client.data.livestreamId;
       await client.leave(liveRoomName(prev));
-      const prevCount = await this.realtime.leaveRoom(prev, user.userId, client.id);
-      if (prevCount != null) {
-        this.server.to(liveRoomName(prev)).emit('live:viewer-count', {
-          livestreamId: prev,
-          viewerCount: prevCount,
-        });
+      if (client.data.presence !== false) {
+        const prevCount = await this.realtime.leaveRoom(prev, user.userId, client.id);
+        if (prevCount != null) {
+          this.server.to(liveRoomName(prev)).emit('live:viewer-count', {
+            livestreamId: prev,
+            viewerCount: prevCount,
+          });
+        }
       }
+      client.data.presence = undefined;
     }
-    const { viewerCount, likeCount, pinnedProductId, pinnedProductIds } =
-      await this.realtime.joinRoom(dto.livestreamId, user.userId, client.id);
+    const ack = await this.realtime.joinRoom(dto.livestreamId, user.userId, client.id);
+    if (ack.status === 'ENDED') {
+      // An ended room is not joinable: return the status so the client can
+      // render the final state without inflating viewer presence.
+      if (client.data.livestreamId === dto.livestreamId) {
+        await client.leave(liveRoomName(dto.livestreamId));
+        if (client.data.presence === true) {
+          await this.realtime.leaveRoom(dto.livestreamId, user.userId, client.id);
+        }
+      }
+      client.data.livestreamId = undefined;
+      client.data.presence = undefined;
+      await this.redis.clearConnection(client.id);
+      return { livestreamId: dto.livestreamId, ...ack };
+    }
     await client.join(liveRoomName(dto.livestreamId));
     client.data.livestreamId = dto.livestreamId;
-    await this.redis.trackConnection(client.id, user.userId, dto.livestreamId);
-    this.server.to(liveRoomName(dto.livestreamId)).emit('live:viewer-count', {
-      livestreamId: dto.livestreamId,
-      viewerCount,
-    });
-    return { viewerCount, likeCount, pinnedProductId, pinnedProductIds };
+    client.data.presence = ack.watching;
+    if (ack.watching) {
+      await this.redis.trackConnection(client.id, user.userId, dto.livestreamId);
+      this.server.to(liveRoomName(dto.livestreamId)).emit('live:viewer-count', {
+        livestreamId: dto.livestreamId,
+        viewerCount: ack.viewerCount,
+      });
+    } else {
+      // Watch-only (SCHEDULED): keep the socket in the room for
+      // live:status-changed, but do not write presence/connection keys.
+      await this.redis.clearConnection(client.id);
+    }
+    return { livestreamId: dto.livestreamId, ...ack };
   }
 
   @SubscribeMessage('live:leave')
@@ -142,16 +182,21 @@ export class LivestreamGateway implements OnGatewayConnection, OnGatewayDisconne
     @MessageBody() dto: LivestreamRoomDto,
   ): Promise<void> {
     const user = client.data.user;
+    const wasWatching =
+      client.data.presence === true && client.data.livestreamId === dto.livestreamId;
     await client.leave(liveRoomName(dto.livestreamId));
     if (client.data.livestreamId === dto.livestreamId) {
       client.data.livestreamId = undefined;
+      client.data.presence = undefined;
     }
-    const count = await this.realtime.leaveRoom(dto.livestreamId, user.userId, client.id);
-    if (count != null) {
-      this.server.to(liveRoomName(dto.livestreamId)).emit('live:viewer-count', {
-        livestreamId: dto.livestreamId,
-        viewerCount: count,
-      });
+    if (wasWatching) {
+      const count = await this.realtime.leaveRoom(dto.livestreamId, user.userId, client.id);
+      if (count != null) {
+        this.server.to(liveRoomName(dto.livestreamId)).emit('live:viewer-count', {
+          livestreamId: dto.livestreamId,
+          viewerCount: count,
+        });
+      }
     }
     await this.redis.clearConnection(client.id);
   }

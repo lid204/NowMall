@@ -65,6 +65,7 @@ export default function AdminCategoriesPage() {
     };
   }, []);
 
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = form.name.trim();

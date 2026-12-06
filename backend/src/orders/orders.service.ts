@@ -9,11 +9,25 @@ import type { OrderStatus } from '@prisma/client';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { serializeDecimal } from '../common/serializers.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { WalletsService } from '../wallets/wallets.service.js';
+import {
+  classifyEscrowReference,
+  type OrderEscrowStatus,
+  WalletsService,
+} from '../wallets/wallets.service.js';
 import type { AddressSnapshot } from '../addresses/addresses.service.js';
 import { FinanceService } from '../finance/finance.service.js';
 import { FeeService } from '../finance/fee.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { ShippingService } from '../shipping/shipping.service.js';
+import { UserEventsPublisher } from '../user-events/user-events.publisher.js';
+import {
+  EFFECTIVE_RETURN_STATUSES,
+  OPEN_RETURN_STATUSES,
+} from '../returns/return-policy.js';
+import {
+  assertEstimatedDeliveryAfterPacked,
+  parseEstimatedDelivery,
+} from './estimated-delivery.js';
 
 // ── Status transition state machine ───────────────────────────────────
 const VALID_TRANSITIONS: Record<string, OrderStatus[]> = {
@@ -37,16 +51,6 @@ function requireValidTransition(from: OrderStatus | null, to: OrderStatus): void
   }
 }
 
-function parseEstimatedDelivery(value?: string | Date | null): Date | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new BadRequestException('estimatedDelivery must be a valid date');
-  }
-  return date;
-}
-
 // ── Types ─────────────────────────────────────────────────────────────
 type SnapshotItem = {
   productId: string;
@@ -66,6 +70,12 @@ type SnapshotShop = {
   shippingFee?: string;
   shippingDiscount?: string;
   customerPaid?: string;
+};
+
+type SnapshotShopGroup = {
+  items: SnapshotItem[];
+  subtotal: string;
+  shopMeta: SnapshotShop;
 };
 
 type PaymentSnapshot = {
@@ -91,7 +101,7 @@ type PaymentSnapshot = {
 type OrderTracking = {
   carrierName?: string;
   trackingCode?: string;
-  estimatedDelivery?: Date | null;
+  estimatedDelivery?: string | Date | null;
 };
 
 type SerializedOrder = {
@@ -108,6 +118,7 @@ type SerializedOrder = {
   carrierName: string | null;
   trackingCode: string | null;
   estimatedDelivery: Date | null;
+  packedAt: Date | null;
   productAmount: string | null;
   sellerDiscountAmount: string | null;
   adminDiscountAmount: string | null;
@@ -119,8 +130,20 @@ type SerializedOrder = {
   updatedAt: Date;
   items?: SerializedOrderItem[];
   statusHistory?: SerializedStatusHistory[];
+  returnPolicy?: SerializedReturnPolicy;
   shop?: { id: string; name: string; slug: string } | null;
   user?: { id: string; fullName: string; email: string } | null;
+  payment?: {
+    id: string;
+    status: string;
+    paymentMethod: string;
+    amount: string;
+    createdAt: Date;
+  } | null;
+  /** Per-order escrow state (seller detail only) — see WalletsService.classifyEscrowReference. */
+  escrowStatus?: OrderEscrowStatus;
+  /** True only when the current repair request moved money into holdBalance. */
+  escrowCreditedNow?: boolean;
 };
 
 type SerializedOrderItem = {
@@ -130,8 +153,20 @@ type SerializedOrderItem = {
   productName: string;
   unitPrice: string;
   quantity: number;
+  returnedQuantity: number;
+  returnableQuantity: number;
   subtotal: string;
   createdAt: Date;
+};
+
+type SerializedReturnPolicy = {
+  hasOpenReturn: boolean;
+  hasEffectiveReturn: boolean;
+  openReturnId: string | null;
+  canCreateReturn: boolean;
+  canComplete: boolean;
+  createReturnReason: string | null;
+  completeReason: string | null;
 };
 
 type SerializedStatusHistory = {
@@ -149,6 +184,11 @@ type OrderWithRelations = Prisma.OrderGetPayload<{
     statusHistory: { orderBy: { createdAt: 'asc' } };
     shop: { select: { id: true; name: true; slug: true } };
     user: { select: { id: true; fullName: true; email: true } };
+    payment: { select: { id: true; status: true; paymentMethod: true; amount: true; createdAt: true } };
+    returns: {
+      include: { items: { select: { orderItemId: true; quantity: true } } };
+      orderBy: { createdAt: 'desc' };
+    };
   };
 }>;
 
@@ -174,6 +214,12 @@ function serializeOrder(o: OrderRow | OrderWithRelations): SerializedOrder {
     carrierName: o.carrierName ?? null,
     trackingCode: o.trackingCode ?? null,
     estimatedDelivery: o.estimatedDelivery ?? null,
+    packedAt:
+      'statusHistory' in o && Array.isArray(o.statusHistory)
+        ? ((o.statusHistory as unknown as SerializedStatusHistory[])
+            .filter((history) => history.toStatus === 'PACKED')
+            .at(-1)?.createdAt ?? null)
+        : null,
     productAmount: safeDecimal((o as Record<string, unknown>).productAmount),
     sellerDiscountAmount: safeDecimal((o as Record<string, unknown>).sellerDiscountAmount),
     adminDiscountAmount: safeDecimal((o as Record<string, unknown>).adminDiscountAmount),
@@ -185,17 +231,74 @@ function serializeOrder(o: OrderRow | OrderWithRelations): SerializedOrder {
     updatedAt: o.updatedAt,
   };
   if ('items' in o && Array.isArray(o.items)) {
-    base.items = (o.items as unknown as SerializedOrderItem[]).map((i) => ({
-      ...i,
-      unitPrice: serializeDecimal(i.unitPrice),
-      subtotal: serializeDecimal(i.subtotal),
-    }));
+    const effectiveReturns =
+      'returns' in o && Array.isArray(o.returns)
+        ? o.returns.filter((ret) =>
+            (EFFECTIVE_RETURN_STATUSES as readonly string[]).includes(ret.status),
+          )
+        : [];
+    const returnedByItem = new Map<string, number>();
+    for (const ret of effectiveReturns) {
+      for (const item of ret.items) {
+        returnedByItem.set(
+          item.orderItemId,
+          (returnedByItem.get(item.orderItemId) ?? 0) + item.quantity,
+        );
+      }
+    }
+    base.items = (o.items as unknown as SerializedOrderItem[]).map((i) => {
+      const returnedQuantity = returnedByItem.get(i.id) ?? 0;
+      return {
+        ...i,
+        unitPrice: serializeDecimal(i.unitPrice),
+        subtotal: serializeDecimal(i.subtotal),
+        returnedQuantity,
+        returnableQuantity: Math.max(i.quantity - returnedQuantity, 0),
+      };
+    });
+
+    if ('returns' in o && Array.isArray(o.returns)) {
+      const openReturn = o.returns.find((ret) =>
+        (OPEN_RETURN_STATUSES as readonly string[]).includes(ret.status),
+      );
+      const hasEffectiveReturn = effectiveReturns.length > 0;
+      const hasReturnableItem = base.items.some(
+        (item) => item.returnableQuantity > 0,
+      );
+      const hasOpenReturn = openReturn != null;
+      const canCreateReturn =
+        o.status === 'DELIVERED' && !hasOpenReturn && hasReturnableItem;
+      const canComplete = o.status === 'DELIVERED' && !hasEffectiveReturn;
+      base.returnPolicy = {
+        hasOpenReturn,
+        hasEffectiveReturn,
+        openReturnId: openReturn?.id ?? null,
+        canCreateReturn,
+        canComplete,
+        createReturnReason: canCreateReturn
+          ? null
+          : hasOpenReturn
+            ? 'Đơn hàng đang có yêu cầu trả hàng được xử lý.'
+            : !hasReturnableItem
+              ? 'Tất cả sản phẩm trong đơn đã được trả.'
+              : 'Chỉ đơn hàng đã giao mới có thể yêu cầu trả hàng.',
+        completeReason: canComplete
+          ? null
+          : hasEffectiveReturn
+            ? 'Không thể hoàn tất đơn khi có yêu cầu trả hàng còn hiệu lực.'
+            : 'Chỉ đơn hàng đã giao mới có thể hoàn tất.',
+      };
+    }
   }
   if ('statusHistory' in o && Array.isArray(o.statusHistory)) {
     base.statusHistory = o.statusHistory as unknown as SerializedStatusHistory[];
   }
   if ('shop' in o) base.shop = (o as OrderWithRelations).shop ?? null;
   if ('user' in o) base.user = (o as OrderWithRelations).user ?? null;
+  if ('payment' in o) {
+    const p = (o as OrderWithRelations).payment;
+    base.payment = p == null ? null : { ...p, amount: serializeDecimal(p.amount) };
+  }
   return base;
 }
 
@@ -213,6 +316,8 @@ export class OrdersService {
     private readonly feeService: FeeService,
     private readonly shippingService: ShippingService,
     private readonly walletsService: WalletsService,
+    private readonly notifications: NotificationsService,
+    private readonly userEvents: UserEventsPublisher,
   ) {}
 
   // ── Public API: create orders from a successful payment ────────────
@@ -245,7 +350,7 @@ export class OrdersService {
     const distanceKm = snapshot.distanceKm ?? null;
 
     // Group items by shopId
-    const shopGroups = new Map<string, { items: SnapshotItem[]; subtotal: string; shopMeta: SnapshotShop }>();
+    const shopGroups = new Map<string, SnapshotShopGroup>();
     for (const shopMeta of snapshot.shops) {
       const shopItems = snapshot.items.filter((i) => i.shopId === shopMeta.shopId);
       shopGroups.set(shopMeta.shopId, { items: shopItems, subtotal: shopMeta.subtotal, shopMeta });
@@ -271,57 +376,24 @@ export class OrdersService {
     // Idempotent: if orders already exist for this payment, ensure finance completeness and return them.
     const existingOrders = await db.order.findMany({ where: { paymentId } });
     if (existingOrders.length > 0) {
-      const ensureFinance = async (client: Prisma.TransactionClient) => {
-        for (const o of existingOrders) {
-          const group = shopGroups.get(o.shopId);
+      const repairExisting = async (client: Prisma.TransactionClient) => {
+        for (const order of existingOrders) {
+          const group = shopGroups.get(order.shopId);
           if (group == null) continue;
-          await this.financeService.ensureFinanceForExistingOrder(
-            {
-              paymentId,
-              orderId: o.id,
-              shopId: o.shopId,
-              snapshot: {
-                productAmount: group.subtotal,
-                sellerDiscountAmount: group.shopMeta.sellerDiscount ?? '0.00',
-                adminDiscountAmount: snapshot.adminDiscountAmount ?? '0.00',
-                shippingFee: group.shopMeta.shippingFee ?? '30000',
-                shippingDiscountAmount: group.shopMeta.shippingDiscount ?? '0.00',
-                customerPaidAmount: group.shopMeta.customerPaid ?? group.subtotal,
-              },
-              feeRate,
-            },
+          await this.repairExistingOrderEscrow(
             client,
-          );
-        }
-      };
-      // Credit the seller wallet for orders that exist but were never credited
-      // (repair path). Idempotent: the wallet credit is claimed on the order's
-      // SELLER_SETTLEMENT ledger row.
-      const creditExisting = async (client: Prisma.TransactionClient) => {
-        for (const o of existingOrders) {
-          const settlement = await client.sellerSettlement.findUnique({
-            where: { orderId: o.id },
-            select: { sellerAmount: true },
-          });
-          if (settlement == null || !settlement.sellerAmount.gt(0)) continue;
-          await this.walletsService.creditOrderSettlement(
-            paymentId,
-            o.id,
-            o.shopId,
-            settlement.sellerAmount,
-            client,
+            { id: order.id, shopId: order.shopId, paymentId },
+            snapshot,
+            group,
+            feeRate,
           );
         }
       };
 
       if (outerClient != null) {
-        await ensureFinance(outerClient);
-        await creditExisting(outerClient);
+        await repairExisting(outerClient);
       } else {
-        await (this.prisma as unknown as PrismaClient).$transaction(async (tx) => {
-          await ensureFinance(tx);
-          await creditExisting(tx);
-        });
+        await (this.prisma as unknown as PrismaClient).$transaction(repairExisting);
       }
       return existingOrders.map(serializeOrder);
     }
@@ -456,6 +528,26 @@ export class OrdersService {
           client,
         );
 
+        const shop = await client.shop.findUnique({
+          where: { id: shopId },
+          select: { ownerId: true },
+        });
+        if (shop == null) throw new NotFoundException('Shop not found');
+        await this.notifications.createOrderNotification(
+          payment.userId,
+          `Đã thanh toán ${orderCode}`,
+          'Đơn hàng đã được thanh toán và đang chờ shop xử lý.',
+          `/orders/${orderId}`,
+          client,
+        );
+        await this.notifications.createOrderNotification(
+          shop.ownerId,
+          `Đơn hàng mới ${orderCode}`,
+          'Bạn vừa nhận được một đơn hàng đã thanh toán.',
+          `/seller/orders?orderId=${encodeURIComponent(orderId)}`,
+          client,
+        );
+
         orders.push(serializeOrder(order));
       }
 
@@ -574,10 +666,15 @@ export class OrdersService {
       // A return still in flight blocks completion — the buyer may get a
       // refund instead, and completing now would release funds twice.
       const blockingReturns = await tx.return.count({
-        where: { orderId, status: { in: ['REQUESTED', 'APPROVED', 'RETURNING'] } },
+        where: {
+          orderId,
+          status: { in: [...EFFECTIVE_RETURN_STATUSES] },
+        },
       });
       if (blockingReturns > 0) {
-        throw new ConflictException('Order has an active return request — completion blocked');
+        throw new ConflictException(
+          'Không thể hoàn tất đơn khi có yêu cầu trả hàng còn hiệu lực.',
+        );
       }
 
       // Compare-and-set on the status: two concurrent completions cannot both
@@ -652,6 +749,7 @@ export class OrdersService {
         take: limit,
         include: {
           user: { select: { id: true, fullName: true, email: true } },
+          payment: { select: { id: true, status: true, paymentMethod: true, amount: true, createdAt: true } },
         },
       }),
       this.prisma.order.count({ where }),
@@ -667,7 +765,157 @@ export class OrdersService {
     if (order.shopId !== shopId) {
       throw new ForbiddenException('Order does not belong to your shop');
     }
-    return serializeOrder(order);
+    return this.attachEscrowStatus(serializeOrder(order));
+  }
+
+  /**
+   * Thesis-demo repair: credit a waiting order's missing escrow hold.
+   *
+   * For orders processed before the escrow hotfix shipped, the payment is
+   * already SUCCESS but the per-order SELLER_SETTLEMENT ledger marker was
+   * never claimed, so Wallet.holdBalance never received the seller's net
+   * amount. This re-runs the same repair steps the payment callback uses —
+   * finance ledger reconstruction (`ensureFinanceForExistingOrder`) followed
+   * by the compare-and-set credit (`creditOrderSettlement`) — inside ONE
+   * transaction that first row-locks the order.
+   *
+   * Guards: JWT/SELLER ownership via the seller controller; order must still
+   * be PREPARING; payment must already be SUCCESS (a PENDING payment must go
+   * through payment dev-finalize so finalization, order creation and escrow
+   * stay atomic). Available in production builds for the thesis demo; all
+   * business guards remain mandatory. Money errors propagate and roll the
+   * transaction back; repeated calls are no-ops because the ledger claim is
+   * idempotent.
+   */
+  async devResyncOrderEscrow(shopId: string, orderId: string): Promise<SerializedOrder> {
+    let credited = false;
+    const txHost = this.prisma as unknown as PrismaClient;
+    await txHost.$transaction(async (tx) => {
+      // Row lock first: serializes against concurrent status changes and
+      // duplicate re-sync calls on the same order.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { id: true, shopId: true, status: true, paymentId: true },
+      });
+      if (order == null) throw new NotFoundException('Order not found');
+      if (order.shopId !== shopId) {
+        throw new ForbiddenException('Order does not belong to your shop');
+      }
+      if (order.status !== 'PREPARING') {
+        throw new BadRequestException('Only orders awaiting processing can be re-synced');
+      }
+
+      const payment = await tx.payment.findUnique({
+        where: { id: order.paymentId },
+        select: { id: true, status: true, itemsSnapshot: true },
+      });
+      if (payment == null) throw new NotFoundException('Payment not found');
+      if (payment.status !== 'SUCCESS') {
+        throw new BadRequestException('Payment is not successful yet — use payment dev-finalize');
+      }
+      const snapshot = payment.itemsSnapshot as PaymentSnapshot | null;
+      if (
+        snapshot == null ||
+        !Array.isArray(snapshot.items) ||
+        snapshot.items.length === 0 ||
+        !Array.isArray(snapshot.shops)
+      ) {
+        throw new BadRequestException('Payment has no items snapshot');
+      }
+      const shopMeta = snapshot.shops.find((s) => s.shopId === order.shopId);
+      if (shopMeta == null) {
+        throw new BadRequestException('Order shop is not part of the payment snapshot');
+      }
+      const group: SnapshotShopGroup = {
+        items: snapshot.items.filter((item) => item.shopId === order.shopId),
+        subtotal: shopMeta.subtotal,
+        shopMeta,
+      };
+
+      credited = await this.repairExistingOrderEscrow(
+        tx,
+        { id: order.id, shopId: order.shopId, paymentId: payment.id },
+        snapshot,
+        group,
+        this.feeService.feeRate(),
+        { requireSettlement: true },
+      );
+    });
+
+    // Refreshed detail incl. the per-order escrow state after commit.
+    const order = await this.loadOrderWithRelations(orderId);
+    return {
+      ...(await this.attachEscrowStatus(serializeOrder(order))),
+      escrowCreditedNow: credited,
+    };
+  }
+
+  /** Attach the per-order escrow state derived from the SELLER_SETTLEMENT ledger marker. */
+  private async attachEscrowStatus(order: SerializedOrder): Promise<SerializedOrder> {
+    const settlementTxn = await this.prisma.financialTransaction.findFirst({
+      where: { orderId: order.id, type: 'SELLER_SETTLEMENT' },
+      select: { reference: true },
+    });
+    return { ...order, escrowStatus: classifyEscrowReference(settlementTxn?.reference, order.id) };
+  }
+
+  /**
+   * Repair one existing order's finance ledger and escrow credit inside the
+   * caller's transaction — the exact steps the payment-success callback uses,
+   * reused by both the idempotent re-entry of `createOrdersFromPayment` and
+   * the dev-only `devResyncOrderEscrow`.
+   *
+   * `requireSettlement` (dev re-sync) aborts when the settlement still cannot
+   * be reconstructed; the callback repair path treats a missing/non-positive
+   * settlement as a no-op, exactly as before.
+   */
+  private async repairExistingOrderEscrow(
+    client: Prisma.TransactionClient,
+    order: { id: string; shopId: string; paymentId: string },
+    snapshot: PaymentSnapshot,
+    group: SnapshotShopGroup,
+    feeRate: Prisma.Decimal,
+    opts: { requireSettlement?: boolean } = {},
+  ): Promise<boolean> {
+    await this.financeService.ensureFinanceForExistingOrder(
+      {
+        paymentId: order.paymentId,
+        orderId: order.id,
+        shopId: order.shopId,
+        snapshot: {
+          productAmount: group.subtotal,
+          sellerDiscountAmount: group.shopMeta.sellerDiscount ?? '0.00',
+          adminDiscountAmount: snapshot.adminDiscountAmount ?? '0.00',
+          shippingFee: group.shopMeta.shippingFee ?? '30000',
+          shippingDiscountAmount: group.shopMeta.shippingDiscount ?? '0.00',
+          customerPaidAmount: group.shopMeta.customerPaid ?? group.subtotal,
+        },
+        feeRate,
+      },
+      client,
+    );
+
+    const settlement = await client.sellerSettlement.findUnique({
+      where: { orderId: order.id },
+      select: { sellerAmount: true },
+    });
+    if (settlement == null || !settlement.sellerAmount.gt(0)) {
+      if (opts.requireSettlement == true) {
+        throw new ConflictException('Seller settlement could not be reconstructed for this order');
+      }
+      return false;
+    }
+    // Idempotent: the credit is claimed on the order's SELLER_SETTLEMENT
+    // ledger row, so repeated repair never double-credits the wallet.
+    return this.walletsService.creditOrderSettlement(
+      order.paymentId,
+      order.id,
+      order.shopId,
+      settlement.sellerAmount,
+      client,
+    );
   }
 
   async updateSellerOrderStatus(
@@ -733,7 +981,7 @@ export class OrdersService {
     return {
       carrierName,
       trackingCode,
-      estimatedDelivery: parseEstimatedDelivery(tracking?.estimatedDelivery),
+      estimatedDelivery: tracking?.estimatedDelivery,
     };
   }
 
@@ -763,17 +1011,56 @@ export class OrdersService {
       throw new BadRequestException('trackingCode is required');
     }
 
-    const updated = await this.prisma.order.updateMany({
-      where: { id: orderId, shopId, status: { in: TRACKABLE } },
-      data: {
-        carrierName,
-        trackingCode,
-        estimatedDelivery: parseEstimatedDelivery(dto.estimatedDelivery),
-      },
+    const txHost = this.prisma as unknown as PrismaClient;
+    await txHost.$transaction(async (tx) => {
+      await tx.$queryRaw(
+        Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
+      );
+      const current = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { shopId: true, status: true },
+      });
+      if (current == null) throw new NotFoundException('Order not found');
+      if (current.shopId !== shopId) {
+        throw new ForbiddenException('Order does not belong to your shop');
+      }
+      if (!TRACKABLE.includes(current.status)) {
+        throw new ConflictException(
+          'Tracking can only be updated after the order has been shipped',
+        );
+      }
+
+      const now = new Date();
+      const estimatedDelivery = parseEstimatedDelivery(
+        dto.estimatedDelivery,
+        now,
+      );
+      if (estimatedDelivery !== undefined) {
+        const packedHistory = await tx.orderStatusHistory.findFirst({
+          where: { orderId, toStatus: 'PACKED' },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        });
+        assertEstimatedDeliveryAfterPacked(
+          estimatedDelivery,
+          packedHistory?.createdAt ?? null,
+        );
+      }
+
+      const updated = await tx.order.updateMany({
+        where: { id: orderId, shopId, status: { in: TRACKABLE } },
+        data: {
+          carrierName,
+          trackingCode,
+          ...(estimatedDelivery !== undefined ? { estimatedDelivery } : {}),
+        },
+      });
+      if (updated.count !== 1) {
+        throw new ConflictException(
+          'Order is no longer SHIPPING — refresh and retry',
+        );
+      }
     });
-    if (updated.count !== 1) {
-      throw new ConflictException('Order is no longer SHIPPING — refresh and retry');
-    }
     return this.loadOrderAndSerialize(orderId);
   }
 
@@ -819,6 +1106,11 @@ export class OrdersService {
         statusHistory: { orderBy: { createdAt: 'asc' } },
         shop: { select: { id: true, name: true, slug: true } },
         user: { select: { id: true, fullName: true, email: true } },
+        payment: { select: { id: true, status: true, paymentMethod: true, amount: true, createdAt: true } },
+        returns: {
+          include: { items: { select: { orderItemId: true, quantity: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
       },
     });
     if (order == null) throw new NotFoundException('Order not found');
@@ -845,10 +1137,41 @@ export class OrdersService {
     tracking?: OrderTracking,
   ): Promise<void> {
     const txHost = this.prisma as unknown as PrismaClient;
+    let committedEvent:
+      | {
+          userId: string;
+          notification?: {
+            id: string;
+            type: import('@prisma/client').NotificationType;
+            link: string;
+            createdAt?: Date;
+          };
+          occurredAt: Date;
+        }
+      | undefined;
     await txHost.$transaction(async (tx) => {
-      const current = await tx.order.findUnique({ where: { id: orderId }, select: { status: true } });
+      const current = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { status: true, userId: true, orderCode: true },
+      });
       if (current == null) throw new NotFoundException('Order not found');
       const fromStatus = current.status;
+      const now = new Date();
+      const estimatedDelivery = parseEstimatedDelivery(
+        tracking?.estimatedDelivery,
+        now,
+      );
+      if (estimatedDelivery !== undefined) {
+        const packedHistory = await tx.orderStatusHistory.findFirst({
+          where: { orderId, toStatus: 'PACKED' },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        });
+        assertEstimatedDeliveryAfterPacked(
+          estimatedDelivery,
+          packedHistory?.createdAt ?? null,
+        );
+      }
 
       const changed = await tx.order.updateMany({
         where: { id: orderId, status: fromStatus },
@@ -856,11 +1179,11 @@ export class OrdersService {
           status: toStatus,
           // Delivery timestamp is stamped exactly once, at the DELIVERED
           // transition — the auto-complete deadline is computed from it.
-          ...(toStatus === 'DELIVERED' ? { deliveredAt: new Date() } : {}),
+          ...(toStatus === 'DELIVERED' ? { deliveredAt: now } : {}),
           ...(tracking?.carrierName !== undefined ? { carrierName: tracking.carrierName } : {}),
           ...(tracking?.trackingCode !== undefined ? { trackingCode: tracking.trackingCode } : {}),
-          ...(tracking?.estimatedDelivery !== undefined
-            ? { estimatedDelivery: tracking.estimatedDelivery }
+          ...(estimatedDelivery !== undefined
+            ? { estimatedDelivery }
             : {}),
         },
       });
@@ -877,7 +1200,73 @@ export class OrdersService {
           changedByUserId,
         },
       });
+
+      const notificationCopy: Partial<Record<OrderStatus, { title: string; message: string }>> = {
+        PACKED: {
+          title: `Đơn ${current.orderCode} đã đóng gói`,
+          message: 'Shop đã đóng gói đơn hàng của bạn.',
+        },
+        SHIPPING: {
+          title: `Đơn ${current.orderCode} đang giao`,
+          message: 'Đơn hàng đã được bàn giao cho đơn vị vận chuyển.',
+        },
+        ARRIVED: {
+          title: `Đơn ${current.orderCode} đã đến`,
+          message: 'Đơn hàng đã đến nơi giao và đang chờ bạn nhận hàng.',
+        },
+        DELIVERED: {
+          title: `Đơn ${current.orderCode} đã giao`,
+          message: 'Đơn hàng đã được giao đến bạn.',
+        },
+        CANCELLED: {
+          title: `Đơn ${current.orderCode} đã hủy`,
+          message: 'Đơn hàng của bạn đã bị hủy.',
+        },
+      };
+      const copy = notificationCopy[toStatus];
+      let notification:
+        | {
+            id: string;
+            type: import('@prisma/client').NotificationType;
+            link: string;
+            createdAt?: Date;
+          }
+        | undefined;
+      if (copy != null) {
+        notification = await this.notifications.createOrderNotification(
+          current.userId,
+          copy.title,
+          copy.message,
+          `/orders/${orderId}`,
+          tx,
+        );
+      }
+      committedEvent = {
+        userId: current.userId,
+        notification,
+        occurredAt: now,
+      };
     });
+
+    if (committedEvent?.notification != null) {
+      this.userEvents.publishNotificationCreated(
+        committedEvent.userId,
+        this.userEvents.notificationEvent(committedEvent.notification),
+      );
+    }
+    if (
+      committedEvent != null &&
+      (toStatus === 'ARRIVED' || toStatus === 'DELIVERED')
+    ) {
+      this.userEvents.publishOrderUpdated(
+        committedEvent.userId,
+        this.userEvents.orderEvent(
+          orderId,
+          toStatus,
+          committedEvent.occurredAt,
+        ),
+      );
+    }
   }
 
   private newId(): string {
@@ -886,5 +1275,40 @@ export class OrdersService {
       Date.now().toString(36) +
       Math.random().toString(36).slice(2, 6)
     );
+  }
+  async listPractice(){
+    return this.prisma.order.findMany({take:10,orderBy:{createdAt:'desc'}}
+    )
+  }
+  async createPractice(productId:string, quanlity:number){
+    return(this.prisma as unknown as PrismaClient).$transaction(async(tx)=>{
+      const product = await tx.product.findUnique({where:{id:productId}});
+      const user= await tx.user.findFirst();
+      const payment = await tx.payment.findFirst();
+      if(!product||!user||!payment) throw new BadRequestException('Thiếu dữ liệu');
+      const stock = await tx.inventory.updateMany({
+        where:{productId,quantity:{gte:quanlity}},
+        data:{quantity:{decrement:quanlity}},
+      })
+      if(stock.count===0)throw new ConflictException('hết hàng')
+      const total = new Prisma.Decimal(product.price).mul(quanlity)
+    return tx.order.create({
+      data:{
+        id:this.newId(),
+        orderCode:generateOrderCode(),
+        userId:user.id,
+        shopId:product.shopId,
+        paymentId:payment.id,
+        checkoutGroupId:payment.id,
+        status:'PREPARING',
+        subtotal:total,
+        totalAmount:total,
+        shippingAddressSnapshot:Prisma.JsonNull
+      }
+    })
+    })
+  }
+  async updateStatusPractice(id:string,status:OrderStatus){
+    return this.prisma.order.update({where:{id},data:{status}})
   }
 }

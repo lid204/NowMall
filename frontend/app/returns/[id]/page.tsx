@@ -128,6 +128,14 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
   if (ret == null) return null;
 
   const canCancel = ret.status === "REQUESTED";
+  const nonEmpty = (value: string | null | undefined) => {
+    const trimmed = value?.trim() ?? "";
+    return trimmed === "" ? null : trimmed;
+  };
+  // Approval snapshots are immutable and preferred. Legacy rows whose snapshot
+  // is empty fall back to the canonical shop destination resolved by backend.
+  const returnAddress = nonEmpty(ret.returnAddressSnapshot?.address) ?? nonEmpty(ret.shop?.address);
+  const returnPhone = nonEmpty(ret.returnAddressSnapshot?.phone) ?? nonEmpty(ret.shop?.phone);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6">
@@ -217,13 +225,14 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
             <div>
               <dt className="text-xs text-zinc-500">Địa chỉ nhận hàng trả</dt>
               <dd className="mt-0.5 font-medium">
-                {ret.returnAddressSnapshot?.address ?? "Shop chưa cung cấp địa chỉ nhận hàng trả. Vui lòng liên hệ shop trước khi gửi."}
+                {returnAddress ??
+                  "Shop chưa cung cấp địa chỉ nhận hàng trả. Vui lòng liên hệ shop trước khi gửi."}
               </dd>
             </div>
-            {ret.returnAddressSnapshot?.phone != null && (
+            {returnPhone != null && (
               <div>
                 <dt className="text-xs text-zinc-500">Số điện thoại nhận hàng</dt>
-                <dd>{ret.returnAddressSnapshot.phone}</dd>
+                <dd>{returnPhone}</dd>
               </div>
             )}
           </dl>
@@ -231,7 +240,11 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
             Đóng gói chắc chắn, giữ nguyên phụ kiện/tem nhãn nếu có và quay video quá trình đóng gói. Không gửi hàng thu tiền.
           </Alert>
 
-          {ret.status === "APPROVED" ? (
+          {ret.status === "APPROVED" && returnAddress == null ? (
+            <Alert tone="error" className="mt-4">
+              Chưa có địa chỉ nhận hàng trả hợp lệ nên không thể gửi hàng. Vui lòng liên hệ shop để được hướng dẫn.
+            </Alert>
+          ) : ret.status === "APPROVED" ? (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <Input
                 label="Đơn vị vận chuyển"

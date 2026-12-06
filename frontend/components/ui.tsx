@@ -4,6 +4,7 @@
 // All pages must compose these instead of re-inventing Tailwind blocks.
 
 import {
+  Children,
   createContext,
   useCallback,
   useContext,
@@ -34,7 +35,7 @@ export function cn(...parts: Array<string | false | null | undefined>): string {
 
 // ── Button ────────────────────────────────────────────────────────────
 
-type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "success";
+type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger" | "success" | "purple";
 type ButtonSize = "sm" | "md" | "lg";
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
@@ -50,6 +51,8 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
     "bg-rose-600 text-white hover:bg-rose-700 disabled:hover:bg-rose-600",
   success:
     "bg-emerald-600 text-white hover:bg-emerald-700 disabled:hover:bg-emerald-600",
+  purple:
+    "bg-purple-600 text-white hover:bg-purple-700 disabled:hover:bg-purple-600",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
@@ -559,6 +562,46 @@ export function Table({ children, className }: { children: ReactNode; className?
   );
 }
 
+/**
+ * Keeps long operational/report tables compact without discarding data.
+ * Pass table rows as children; the first `initialRows` stay visible until the
+ * user explicitly expands the disclosure.
+ */
+export function BoundedTableBody({
+  children,
+  initialRows = 5,
+  colSpan,
+}: {
+  children: ReactNode;
+  initialRows?: number;
+  colSpan: number;
+}) {
+  const rows = Children.toArray(children);
+  const [expanded, setExpanded] = useState(false);
+  const visibleRows = expanded ? rows : rows.slice(0, initialRows);
+  const hiddenCount = Math.max(0, rows.length - initialRows);
+
+  return (
+    <tbody>
+      {visibleRows}
+      {hiddenCount > 0 && (
+        <tr>
+          <TD colSpan={colSpan} className="border-b-0 bg-zinc-50/70 py-2 text-center dark:bg-zinc-900/60">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-600 underline-offset-4 hover:bg-zinc-100 hover:text-zinc-900 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 dark:focus-visible:outline-zinc-100"
+            >
+              {expanded ? "Thu gọn" : `Xem thêm (${hiddenCount})`}
+            </button>
+          </TD>
+        </tr>
+      )}
+    </tbody>
+  );
+}
+
 export function TH({ children, className, colSpan }: { children?: ReactNode; className?: string; colSpan?: number }) {
   return (
     <th
@@ -768,14 +811,18 @@ export function Drawer({
 export function Dropdown({
   trigger,
   children,
-  align = "end",
+  align,
+  placement = "end",
 }: {
   trigger: (props: { open: boolean; toggle: () => void }) => ReactNode;
   children: (close: () => void) => ReactNode;
+  /** @deprecated Use placement. */
   align?: "start" | "end";
+  placement?: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const resolvedPlacement = align ?? placement;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -799,8 +846,9 @@ export function Dropdown({
       {open && (
         <div
           className={cn(
-            "nm-menu absolute z-40 mt-2 min-w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-950",
-            align === "end" ? "right-0" : "left-0",
+            "nm-menu absolute z-40 mt-2 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-950 sm:min-w-48",
+            "max-sm:fixed max-sm:inset-x-4 max-sm:top-16 max-sm:mt-0",
+            resolvedPlacement === "end" ? "right-0" : "left-0",
           )}
         >
           {children(() => setOpen(false))}
@@ -899,50 +947,6 @@ export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (ctx == null) throw new Error("useToast must be used within ToastProvider");
   return ctx;
-}
-
-// ── Stars (rating) ────────────────────────────────────────────────────
-
-export function Stars({
-  value,
-  size = "text-sm",
-  onChange,
-}: {
-  value: number;
-  size?: string;
-  onChange?: (v: number) => void;
-}) {
-  if (onChange != null) {
-    return (
-      <div className="flex items-center gap-0.5" role="radiogroup" aria-label="Điểm đánh giá">
-        {[1, 2, 3, 4, 5].map((s) => (
-          <button
-            key={s}
-            type="button"
-            role="radio"
-            aria-checked={value === s}
-            aria-label={`${s} sao`}
-            onClick={() => onChange(s)}
-            className={cn(
-              "rounded p-0.5 text-xl transition-colors",
-              value >= s ? "text-amber-500" : "text-zinc-300 hover:text-amber-400 dark:text-zinc-700",
-            )}
-          >
-            ★
-          </button>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <span className={cn("inline-flex items-center gap-0.5", size)} aria-label={`${value} trên 5 sao`}>
-      {[1, 2, 3, 4, 5].map((s) => (
-        <span key={s} className={value >= s ? "text-amber-500" : "text-zinc-300 dark:text-zinc-700"}>
-          {value >= s ? "★" : "☆"}
-        </span>
-      ))}
-    </span>
-  );
 }
 
 // ── ProductCard ───────────────────────────────────────────────────────

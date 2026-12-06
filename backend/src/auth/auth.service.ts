@@ -87,6 +87,25 @@ export class AuthService {
     return this.toAuthUser(user);
   }
 
+  /**
+   * Secondary finance gate verification. Invalid accounts and bad passwords
+   * intentionally share the same generic 401 response.
+   */
+  async verifyPassword(userId: string, password: string): Promise<{ verified: true }> {
+    let user: User;
+    try {
+      user = await this.usersService.requireActiveById(userId);
+    } catch {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+
+    const valid = await bcrypt.compare(password, user.passwordHash);
+    if (!valid) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    return { verified: true };
+  }
+
   private issueTokens(user: User): AuthTokens {
     const payload: JwtPayload = {
       sub: user.id,

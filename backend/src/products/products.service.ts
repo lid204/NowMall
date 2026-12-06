@@ -1,11 +1,7 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import type { Inventory, Product, ProductImage } from '@prisma/client';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import type { Inventory, Product, ProductImage, Prisma as PrismaTypes } from '@prisma/client';
 import { Prisma } from '@prisma/client';
+import { normalizedContainsPattern, normalizedSqlText } from '../common/search-normalization.js';
 import { parsePrice, serializeDecimal } from '../common/serializers.js';
 import { uniqueSlug } from '../common/slug.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -27,12 +23,51 @@ function serialize(p: Product & { images?: ProductImage[]; inventory?: Inventory
   return { ...p, price: serializeDecimal(p.price) } as SerializedProduct;
 }
 
+type ProductIdRow = { id: string };
+
+function productSearchSql(search: string | null | undefined): PrismaTypes.Sql | null {
+  const pattern = normalizedContainsPattern(search);
+  if (pattern == null) return null;
+
+  return Prisma.sql`
+    SELECT id
+    FROM products
+    WHERE ${normalizedSqlText(Prisma.sql`name`)} LIKE ${pattern} ESCAPE '\\\\'
+  `;
+}
+
+function applyProductSearchIds(where: PrismaTypes.ProductWhereInput, matchingIds: string[] | null): void {
+  if (matchingIds != null) where.id = { in: matchingIds };
+}
+
+function productOrderBy(sort: ProductQueryDto['sort']): PrismaTypes.ProductOrderByWithRelationInput[] {
+  switch (sort) {
+    case 'price_asc':
+      return [{ price: 'asc' }, { id: 'asc' }];
+    case 'price_desc':
+      return [{ price: 'desc' }, { id: 'asc' }];
+    case 'name':
+      return [{ name: 'asc' }, { id: 'asc' }];
+    case 'newest':
+    default:
+      return [{ createdAt: 'desc' }, { id: 'asc' }];
+  }
+}
+
 @Injectable()
 export class ProductsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly shopsService: ShopsService,
   ) {}
+
+  private async matchingProductIds(search: string | null | undefined): Promise<string[] | null> {
+    const sql = productSearchSql(search);
+    if (sql == null) return null;
+
+    const rows = await this.prisma.$queryRaw<ProductIdRow[]>(sql);
+    return rows.map(({ id }) => id);
+  }
 
   // ----- Ownership (single choke point) -----
 
@@ -50,39 +85,20 @@ export class ProductsService {
   // ----- Public catalog -----
 
   async listPublic(query: ProductQueryDto) {
-    if (
-      query.minPrice != null &&
-      query.maxPrice != null &&
-      query.minPrice > query.maxPrice
-    ) {
+    if (query.minPrice != null && query.maxPrice != null && query.minPrice > query.maxPrice) {
       throw new BadRequestException('minPrice must not exceed maxPrice');
     }
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
+    const orderBy = productOrderBy(query.sort);
 
-    const orderBy = (() => {
-      switch (query.sort) {
-        case 'price_asc':
-          return { price: 'asc' as const };
-        case 'price_desc':
-          return { price: 'desc' as const };
-        case 'name':
-          return { name: 'asc' as const };
-        case 'newest':
-        default:
-          return { createdAt: 'desc' as const };
-      }
-    })();
-
-    const where: Prisma.ProductWhereInput = {
+    const where: PrismaTypes.ProductWhereInput = {
       status: 'ACTIVE',
       shop: { status: 'ACTIVE' },
       category: { status: 'ACTIVE' },
     };
-    if (query.search != null && query.search.trim() !== '') {
-      where.name = { contains: query.search.trim() };
-    }
+    applyProductSearchIds(where, await this.matchingProductIds(query.search));
     if (query.categoryId != null) {
       where.categoryId = query.categoryId;
     }
@@ -114,7 +130,12 @@ export class ProductsService {
 
   async findPublicById(id: string) {
     const product = await this.prisma.product.findFirst({
-      where: { id, status: 'ACTIVE', shop: { status: 'ACTIVE' }, category: { status: 'ACTIVE' } },
+      where: {
+        id,
+        status: 'ACTIVE',
+        shop: { status: 'ACTIVE' },
+        category: { status: 'ACTIVE' },
+      },
       include: {
         images: { orderBy: { sortOrder: 'asc' } },
         inventory: true,
@@ -129,26 +150,26 @@ export class ProductsService {
   }
 
   async listByShopPublic(shopId: string, query: ProductQueryDto) {
-    const shop = await this.prisma.shop.findFirst({ where: { id: shopId, status: 'ACTIVE' } });
+    const shop = await this.prisma.shop.findFirst({
+      where: { id: shopId, status: 'ACTIVE' },
+    });
     if (shop == null) {
       throw new NotFoundException('Shop not found');
     }
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where: Prisma.ProductWhereInput = {
+    const where: PrismaTypes.ProductWhereInput = {
       shopId,
       status: 'ACTIVE',
       category: { status: 'ACTIVE' },
     };
-    if (query.search != null && query.search.trim() !== '') {
-      where.name = { contains: query.search.trim() };
-    }
+    applyProductSearchIds(where, await this.matchingProductIds(query.search));
     if (query.categoryId != null) where.categoryId = query.categoryId;
     const [total, rows] = await Promise.all([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: productOrderBy(query.sort),
         skip: (page - 1) * limit,
         take: limit,
         include: { images: { orderBy: { sortOrder: 'asc' } }, inventory: true },
@@ -166,18 +187,20 @@ export class ProductsService {
     const shop = await this.shopsService.requireShopByOwnerId(sellerId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
-    const where: Prisma.ProductWhereInput = { shopId: shop.id };
-    if (query.search != null && query.search.trim() !== '') {
-      where.name = { contains: query.search.trim() };
-    }
+    const where: PrismaTypes.ProductWhereInput = { shopId: shop.id };
+    applyProductSearchIds(where, await this.matchingProductIds(query.search));
     const [total, rows] = await Promise.all([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: productOrderBy(query.sort),
         skip: (page - 1) * limit,
         take: limit,
-        include: { images: { orderBy: { sortOrder: 'asc' } }, inventory: true, category: true },
+        include: {
+          images: { orderBy: { sortOrder: 'asc' } },
+          inventory: true,
+          category: true,
+        },
       }),
     ]);
     return {
@@ -185,7 +208,34 @@ export class ProductsService {
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
+  async createPractice(dto: any) {
+    const category = await this.prisma.category.findFirst();
+    if (!category) throw new Error('Chưa có danh mục trong DB');
 
+    return this.prisma.product.create({
+      data: {
+        shopId: dto.shopId,
+        categoryId: dto.categoryId || category.id,
+        name: dto.name,
+        slug: dto.name.toLowerCase().replace(/\s+/g, '-') + '-' + Date.now(),
+        price: Number(dto.price),
+      },
+    });
+  }
+  async updatePractice(id: string, dto: any) {
+    return this.prisma.product.update({
+      where: { id },
+      data: {
+        name: dto.name,
+        price: Number(dto.price),
+      },
+    });
+  }
+  async removePractice(id: string) {
+    return this.prisma.product.delete({
+      where: { id },
+    });
+  }
   async create(sellerId: string, dto: CreateProductDto) {
     const shop = await this.shopsService.requireShopByOwnerId(sellerId);
     const category = await this.prisma.category.findFirst({
@@ -196,7 +246,9 @@ export class ProductsService {
     }
     const priceDecimal = parsePrice(dto.price);
     const slug = await uniqueSlug(dto.name, async (candidate) => {
-      const found = await this.prisma.product.findUnique({ where: { slug: candidate } });
+      const found = await this.prisma.product.findUnique({
+        where: { slug: candidate },
+      });
       return found != null;
     });
     const quantity = dto.quantity ?? 0;
@@ -238,7 +290,12 @@ export class ProductsService {
     const { product } = await this.requireOwnedProduct(sellerId, productId);
     const full = await this.prisma.product.findUnique({
       where: { id: product.id },
-      include: { images: { orderBy: { sortOrder: 'asc' } }, inventory: true, category: true, shop: true },
+      include: {
+        images: { orderBy: { sortOrder: 'asc' } },
+        inventory: true,
+        category: true,
+        shop: true,
+      },
     });
     return serialize(full!);
   }
@@ -300,7 +357,9 @@ export class ProductsService {
 
   async addImage(sellerId: string, productId: string, dto: CreateProductImageDto) {
     await this.requireOwnedProduct(sellerId, productId);
-    const existingCount = await this.prisma.productImage.count({ where: { productId } });
+    const existingCount = await this.prisma.productImage.count({
+      where: { productId },
+    });
     return this.prisma.productImage.create({
       data: {
         productId,
@@ -318,7 +377,9 @@ export class ProductsService {
     dto: { imageUrl?: string; sortOrder?: number },
   ) {
     await this.requireOwnedProduct(sellerId, productId);
-    const image = await this.prisma.productImage.findUnique({ where: { id: imageId } });
+    const image = await this.prisma.productImage.findUnique({
+      where: { id: imageId },
+    });
     if (image == null || image.productId !== productId) {
       throw new NotFoundException('Image not found');
     }
@@ -333,7 +394,9 @@ export class ProductsService {
 
   async deleteImage(sellerId: string, productId: string, imageId: string) {
     await this.requireOwnedProduct(sellerId, productId);
-    const image = await this.prisma.productImage.findUnique({ where: { id: imageId } });
+    const image = await this.prisma.productImage.findUnique({
+      where: { id: imageId },
+    });
     if (image == null || image.productId !== productId) {
       throw new NotFoundException('Image not found');
     }
@@ -345,7 +408,9 @@ export class ProductsService {
 
   async getInventory(sellerId: string, productId: string) {
     await this.requireOwnedProduct(sellerId, productId);
-    const inventory = await this.prisma.inventory.findUnique({ where: { productId } });
+    const inventory = await this.prisma.inventory.findUnique({
+      where: { productId },
+    });
     if (inventory == null) {
       throw new NotFoundException('Inventory not found');
     }
@@ -354,7 +419,9 @@ export class ProductsService {
 
   async updateInventory(sellerId: string, productId: string, quantity: number) {
     await this.requireOwnedProduct(sellerId, productId);
-    const existing = await this.prisma.inventory.findUnique({ where: { productId } });
+    const existing = await this.prisma.inventory.findUnique({
+      where: { productId },
+    });
     if (existing == null) {
       throw new NotFoundException('Inventory not found');
     }
@@ -364,38 +431,61 @@ export class ProductsService {
     if (quantity < existing.reservedQuantity) {
       throw new BadRequestException('Quantity must not be less than reservedQuantity');
     }
-    return this.prisma.inventory.update({ where: { productId }, data: { quantity } });
+    return this.prisma.inventory.update({
+      where: { productId },
+      data: { quantity },
+    });
   }
 
   // ----- Admin (no ownership) -----
 
   async adminList(query: ProductQueryDto & { status?: Product['status'] }) {
+    if (query.minPrice != null && query.maxPrice != null && query.minPrice > query.maxPrice) {
+      throw new BadRequestException('minPrice must not exceed maxPrice');
+    }
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where: Prisma.ProductWhereInput = {};
+    const where: PrismaTypes.ProductWhereInput = {};
     if (query.status != null) where.status = query.status;
-    if (query.search != null && query.search.trim() !== '') {
-      where.name = { contains: query.search.trim() };
-    }
+    applyProductSearchIds(where, await this.matchingProductIds(query.search));
     if (query.categoryId != null) where.categoryId = query.categoryId;
     if (query.shopId != null) where.shopId = query.shopId;
+    if (query.minPrice != null || query.maxPrice != null) {
+      where.price = {
+        ...(query.minPrice != null ? { gte: new Prisma.Decimal(query.minPrice) } : {}),
+        ...(query.maxPrice != null ? { lte: new Prisma.Decimal(query.maxPrice) } : {}),
+      };
+    }
     const [total, rows] = await Promise.all([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: productOrderBy(query.sort),
         skip: (page - 1) * limit,
         take: limit,
-        include: { images: { orderBy: { sortOrder: 'asc' } }, inventory: true, shop: true, category: true },
+        include: {
+          images: { orderBy: { sortOrder: 'asc' } },
+          inventory: true,
+          shop: true,
+          category: true,
+        },
       }),
     ]);
-    return { data: rows.map((r) => serialize(r)), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return {
+      data: rows.map((r) => serialize(r)),
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
   }
 
   async adminFindById(id: string) {
     const product = await this.prisma.product.findUnique({
       where: { id },
-      include: { images: { orderBy: { sortOrder: 'asc' } }, inventory: true, shop: true, category: true },
+      include: {
+        images: { orderBy: { sortOrder: 'asc' } },
+        inventory: true,
+        shop: true,
+        category: true,
+      },
     });
     if (product == null) {
       throw new NotFoundException('Product not found');
@@ -417,11 +507,15 @@ export class ProductsService {
   }
 
   async adminGetInventory(productId: string) {
-    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+    });
     if (product == null) {
       throw new NotFoundException('Product not found');
     }
-    const inventory = await this.prisma.inventory.findUnique({ where: { productId } });
+    const inventory = await this.prisma.inventory.findUnique({
+      where: { productId },
+    });
     if (inventory == null) {
       throw new NotFoundException('Inventory not found');
     }
@@ -429,23 +523,39 @@ export class ProductsService {
   }
 
   async adminUpdateInventory(productId: string, quantity: number) {
-    const product = await this.prisma.product.findUnique({ where: { id: productId } });
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+    });
     if (product == null) {
       throw new NotFoundException('Product not found');
     }
-    const existing = await this.prisma.inventory.findUnique({ where: { productId } });
+    const existing = await this.prisma.inventory.findUnique({
+      where: { productId },
+    });
     if (existing == null) {
       throw new NotFoundException('Inventory not found');
     }
     if (quantity < existing.reservedQuantity) {
       throw new BadRequestException('Quantity must not be less than reservedQuantity');
     }
-    return this.prisma.inventory.update({ where: { productId }, data: { quantity } });
+    return this.prisma.inventory.update({
+      where: { productId },
+      data: { quantity },
+    });
   }
 
   async adminListInventory() {
     const rows = await this.prisma.inventory.findMany({
-      include: { product: { select: { id: true, name: true, slug: true, shop: { select: { id: true, name: true } } } } },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            shop: { select: { id: true, name: true } },
+          },
+        },
+      },
       orderBy: { updatedAt: 'desc' },
     });
     return rows;

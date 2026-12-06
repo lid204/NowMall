@@ -10,6 +10,7 @@ function makePrisma() {
       findUniqueOrThrow: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     livestreamComment: {
       findUnique: vi.fn(),
@@ -43,17 +44,57 @@ function makeRedis() {
   };
 }
 
+function makeNotifications() {
+  return {
+    createGlobalPromo: vi.fn().mockResolvedValue({
+      id: 'notification1',
+      type: 'PROMO',
+      link: '/livestreams/ls1',
+      createdAt: new Date(),
+    }),
+  };
+}
+
+function makeUserEvents() {
+  return {
+    notificationEvent: vi.fn().mockReturnValue({
+      notificationId: 'notification1',
+      notificationType: 'PROMO',
+      link: '/livestreams/ls1',
+      occurredAt: new Date().toISOString(),
+    }),
+    publishRoleNotification: vi.fn(),
+  };
+}
+
+function makeStatusPublisher() {
+  return { publish: vi.fn() };
+}
+
 type Ctx = {
   prisma: ReturnType<typeof makePrisma>;
   redis: ReturnType<typeof makeRedis>;
+  notifications: ReturnType<typeof makeNotifications>;
+  userEvents: ReturnType<typeof makeUserEvents>;
+  statusPublisher: ReturnType<typeof makeStatusPublisher>;
   service: LivestreamsService;
 };
 
 function setup(): Ctx {
   const prisma = makePrisma();
   const redis = makeRedis();
-  const service = new LivestreamsService(prisma as never, redis as never);
-  return { prisma, redis, service };
+  const notifications = makeNotifications();
+  const userEvents = makeUserEvents();
+  const statusPublisher = makeStatusPublisher();
+  prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(prisma));
+  const service = new LivestreamsService(
+    prisma as never,
+    redis as never,
+    notifications as never,
+    userEvents as never,
+    statusPublisher as never,
+  );
+  return { prisma, redis, notifications, userEvents, statusPublisher, service };
 }
 
 const LIVE = { id: 'ls1', status: 'LIVE', type: 'SHOP', shopId: 'shop1' };
@@ -85,29 +126,91 @@ describe('LivestreamsService', () => {
   });
 
   it('start: SCHEDULED → LIVE OK', async () => {
+    const startedAt = new Date('2026-12-06T10:00:00.000Z');
     ctx.prisma.livestream.findUnique.mockResolvedValue({ ...LIVE, status: 'SCHEDULED' });
-    ctx.prisma.livestream.update.mockResolvedValue({ ...LIVE, status: 'LIVE' });
+    ctx.prisma.livestream.findUniqueOrThrow.mockResolvedValue({
+      ...LIVE,
+      status: 'LIVE',
+      title: 'Sale',
+      startedAt,
+    });
     const out = await ctx.service.startLivestream('ls1', 'u1');
     expect(out.status).toBe('LIVE');
-    expect(ctx.prisma.livestream.update).toHaveBeenCalledWith(
+    expect(ctx.prisma.livestream.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'LIVE' }) }),
+    );
+    expect(ctx.notifications.createGlobalPromo).toHaveBeenCalledWith(
+      'Livestream vừa bắt đầu',
+      'Sale',
+      '/livestreams/ls1',
+      ctx.prisma,
+      'BUYER_AND_SELLER',
+    );
+    expect(ctx.userEvents.publishRoleNotification).toHaveBeenCalledWith(
+      ['USER', 'SELLER'],
+      expect.objectContaining({ notificationId: 'notification1' }),
+    );
+    expect(ctx.statusPublisher.publish).toHaveBeenCalledWith({
+      livestreamId: 'ls1',
+      status: 'LIVE',
+      startedAt: startedAt.toISOString(),
+      endedAt: null,
+    });
+    expect(ctx.statusPublisher.publish.mock.invocationCallOrder[0]).toBeGreaterThan(
+      ctx.prisma.$transaction.mock.invocationCallOrder[0],
     );
   });
 
-  it('start twice rejected (LIVE → LIVE invalid)', async () => {
+  it('start twice rejected (LIVE → LIVE invalid) and publishes nothing', async () => {
     ctx.prisma.livestream.findUnique.mockResolvedValue(LIVE);
     await expect(ctx.service.startLivestream('ls1', 'u1')).rejects.toThrow(/Cannot start/);
     expect(ctx.prisma.livestream.update).not.toHaveBeenCalled();
+    expect(ctx.statusPublisher.publish).not.toHaveBeenCalled();
+  });
+
+  it('start transaction race rejection publishes nothing', async () => {
+    ctx.prisma.livestream.findUnique.mockResolvedValue({ ...LIVE, status: 'SCHEDULED' });
+    ctx.prisma.livestream.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(ctx.service.startLivestream('ls1', 'u1')).rejects.toThrow(/status changed/);
+    expect(ctx.statusPublisher.publish).not.toHaveBeenCalled();
   });
 
   it('end: LIVE → ENDED OK and invalid jump rejected (SCHEDULED → ENDED)', async () => {
+    const startedAt = new Date('2026-12-06T10:00:00.000Z');
+    const endedAt = new Date('2026-12-06T11:00:00.000Z');
     ctx.prisma.livestream.findUnique.mockResolvedValue(LIVE);
-    ctx.prisma.livestream.update.mockResolvedValue({ ...LIVE, status: 'ENDED' });
+    ctx.prisma.livestream.findUniqueOrThrow.mockResolvedValue({
+      ...LIVE,
+      status: 'ENDED',
+      startedAt,
+      endedAt,
+    });
     const out = await ctx.service.endLivestream('ls1', 'u1');
     expect(out.status).toBe('ENDED');
+    expect(ctx.prisma.livestream.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'ls1', status: 'LIVE' } }),
+    );
+    expect(ctx.statusPublisher.publish).toHaveBeenCalledWith({
+      livestreamId: 'ls1',
+      status: 'ENDED',
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+    });
+    expect(ctx.statusPublisher.publish.mock.invocationCallOrder[0]).toBeGreaterThan(
+      ctx.prisma.$transaction.mock.invocationCallOrder[0],
+    );
 
+    ctx.statusPublisher.publish.mockClear();
     ctx.prisma.livestream.findUnique.mockResolvedValue({ ...LIVE, status: 'SCHEDULED' });
     await expect(ctx.service.endLivestream('ls1', 'u1')).rejects.toThrow(/Cannot end/);
+    expect(ctx.statusPublisher.publish).not.toHaveBeenCalled();
+  });
+
+  it('end transaction race rejection publishes nothing', async () => {
+    ctx.prisma.livestream.findUnique.mockResolvedValue(LIVE);
+    ctx.prisma.livestream.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(ctx.service.endLivestream('ls1', 'u1')).rejects.toThrow(/status changed/);
+    expect(ctx.statusPublisher.publish).not.toHaveBeenCalled();
   });
 
   it('requireLivestream throws NotFound when missing', async () => {

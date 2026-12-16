@@ -258,13 +258,13 @@ export default function CheckoutPage() {
   const total = summary.customerPaidAmount ?? summary.total;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6 lg:py-12">
       <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">Thanh toán</h1>
       <p className="mt-1 text-sm text-zinc-500">
         Nhấn nút thanh toán để chuyển sang VNPAY Sandbox.
       </p>
 
-      <Card className="p-4">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Địa chỉ nhận hàng</h2>
@@ -396,7 +396,7 @@ export default function CheckoutPage() {
         );
       })}
 
-      <Card className="mt-4 p-4">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:p-6">
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Tổng kết thanh toán</h2>
         <div className="mt-3 divide-y divide-zinc-100 dark:divide-zinc-900">
           <MoneyRow label={`Tạm tính (${summary.itemCount} sản phẩm)`} value={fmtPrice(summary.subtotal ?? summary.productAmount ?? "0")} />

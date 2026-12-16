@@ -279,7 +279,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
     ?? "Hiện tại đơn hàng chưa thể hoàn tất.";
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6 lg:py-12">
       <PageHeader
         back={{ href: "/orders", label: "Danh sách đơn hàng" }}
         title={order.orderCode}
@@ -289,14 +289,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
 
       {error != null && <Alert tone="error">{error}</Alert>}
 
-      <Card className="p-4">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Tiến trình giao hàng</h2>
         <div className="mt-3">
           <StatusTimeline order={order} />
         </div>
       </Card>
 
-      <Card className="p-4">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Sản phẩm</h2>
         <ul className="mt-3 space-y-3">
           {(order.items ?? []).map((item) => (
@@ -382,7 +382,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
 
       {/* return form */}
       {order.status === "DELIVERED" && (
-        <Card className="p-4">
+        <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Trả hàng</h2>
@@ -482,7 +482,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
         </Card>
       )}
 
-      <Card className="p-4">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
         <div className="flex justify-between text-sm">
           <span className="text-zinc-500">Tổng tiền</span>
           <span className="text-lg font-bold text-rose-600">{fmtPrice(order.totalAmount)}</span>
@@ -493,7 +493,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       </Card>
 
       {(order.statusHistory ?? []).length > 0 && (
-        <Card className="p-4">
+        <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Lịch sử trạng thái</h2>
           <ol className="mt-3 space-y-3 border-l border-zinc-200 pl-4 dark:border-zinc-800">
             {(order.statusHistory ?? []).map((h) => (
@@ -523,7 +523,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       )}
 
       {order.status === "DELIVERED" && (
-        <Card className={`border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-800 dark:bg-emerald-950/30 ${canComplete ? "" : "opacity-50 pointer-events-none"}`}>
+        <Card className={`rounded-3xl border-emerald-200 bg-emerald-50/60 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] dark:border-emerald-800 dark:bg-emerald-950/30 ${canComplete ? "" : "opacity-50 pointer-events-none"}`}>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Đã nhận được hàng?</h2>
           <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
             Xác nhận để hoàn tất đơn. Sau khi hoàn tất, yêu cầu trả hàng sẽ không thể tạo.

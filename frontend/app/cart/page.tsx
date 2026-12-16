@@ -95,7 +95,7 @@ export default function CartPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6 lg:py-12">
       <PageHeader title="Giỏ hàng" description="Kiểm tra số lượng rồi tiến hành thanh toán VNPAY." />
 
       {error != null && (
@@ -123,7 +123,7 @@ export default function CartPage() {
         <>
           <div className="space-y-4">
             {[...byShop.values()].map((group) => (
-              <Card key={group.name} className="p-4">
+              <Card key={group.name} className="overflow-hidden rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:p-6">
                 <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">🏪 {group.name}</p>
                 <ul className="mt-3 space-y-3">
                   {group.items.map((item) => (
@@ -193,7 +193,7 @@ export default function CartPage() {
             ))}
           </div>
 
-          <Card className="p-4">
+          <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="text-sm">
                 <p className="text-zinc-500">Tổng ({cart.itemCount} sản phẩm)</p>

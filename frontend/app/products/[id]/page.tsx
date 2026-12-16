@@ -97,10 +97,10 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
   const maxQty = Math.max(stock, 1);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
       <PageHeader back={{ href: "/products", label: "Danh sách sản phẩm" }} title={product.name} />
 
-      <div className="grid gap-6 md:grid-cols-2">
+      <div className="grid gap-8 md:grid-cols-[1.05fr_0.95fr]">
         {/* Gallery */}
         <div>
           {images.length > 0 ? (
@@ -109,7 +109,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
               <img
                 src={images[activeImage]?.imageUrl ?? images[0]!.imageUrl}
                 alt={product.name}
-                className="h-72 w-full rounded-xl border border-zinc-200 bg-zinc-50 object-cover sm:h-96 dark:border-zinc-800 dark:bg-zinc-900"
+                className="h-[22rem] w-full rounded-[1.75rem] border border-zinc-200/70 bg-zinc-50 object-cover shadow-sm sm:h-[34rem] dark:border-zinc-800 dark:bg-zinc-900"
               />
               <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
                 {images.map((img, i) => (

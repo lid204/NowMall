@@ -29,8 +29,14 @@ export default function ShopsPage() {
   }, []);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-      <PageHeader title="Cửa hàng trên NowMall" description="Khám phá shop và sản phẩm của từng shop." />
+    <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:py-10">
+      <div className="relative overflow-hidden rounded-[2rem] border border-zinc-200/80 bg-gradient-to-br from-white via-amber-50/60 to-rose-50/60 p-6 shadow-sm sm:p-10 dark:border-zinc-800 dark:from-zinc-950 dark:via-zinc-900 dark:to-rose-950/30">
+        <div className="pointer-events-none absolute -right-12 -top-20 h-64 w-64 rounded-full bg-amber-200/30 blur-3xl dark:bg-rose-900/20" />
+        <div className="relative max-w-2xl">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-rose-600 dark:text-rose-400">GIAN HÀNG ĐƯỢC TUYỂN CHỌN</p>
+          <PageHeader title="Cửa hàng trên NowMall" description="Khám phá shop và sản phẩm của từng shop." />
+        </div>
+      </div>
 
       {shops == null && error == null && (
         <>

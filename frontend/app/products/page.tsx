@@ -14,6 +14,7 @@ type Filters = {
   minPrice: string;
   maxPrice: string;
   sort: "price_asc" | "price_desc" | "newest" | "name";
+  discountedOnly: boolean;
   page: number;
 };
 
@@ -40,6 +41,7 @@ function ProductsInner() {
     minPrice: "",
     maxPrice: "",
     sort: "newest",
+    discountedOnly: false,
     page: 1,
   });
 
@@ -47,7 +49,8 @@ function ProductsInner() {
   useEffect(() => {
     const s = searchParams.get("search") ?? "";
     const c = searchParams.get("categoryId") ?? "";
-    setFilters((f) => ({ ...f, search: s, categoryId: c, page: 1 }));
+    const discountedOnly = searchParams.get("discountedOnly") === "true";
+    setFilters((f) => ({ ...f, search: s, categoryId: c, discountedOnly, page: 1 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams.toString()]);
 
@@ -56,9 +59,10 @@ function ProductsInner() {
       search: next.search || undefined,
       categoryId: next.categoryId || undefined,
       sort: next.sort !== "newest" ? next.sort : undefined,
+      discountedOnly: next.discountedOnly || undefined,
     });
     // Don't pollute history for every keystroke — just replace.
-    if (next.search || next.categoryId || next.sort !== "newest") {
+    if (next.search || next.categoryId || next.sort !== "newest" || next.discountedOnly) {
       router.replace(`/products${q}`);
     } else if (window.location.search.length > 1) {
       router.replace("/products");
@@ -100,6 +104,7 @@ function ProductsInner() {
           minPrice: filters.minPrice ? Number(filters.minPrice) : undefined,
           maxPrice: filters.maxPrice ? Number(filters.maxPrice) : undefined,
           sort: filters.sort,
+          discountedOnly: filters.discountedOnly || undefined,
           page: filters.page,
           limit: 20,
         });
@@ -130,8 +135,14 @@ function ProductsInner() {
   const activeSearch = filters.search !== "";
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-      <PageHeader title="Khám phá sản phẩm" description="Lọc theo danh mục, mức giá và sắp xếp theo nhu cầu của bạn." />
+    <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:py-10">
+      <div className="relative overflow-hidden rounded-[2rem] border border-zinc-200/80 bg-gradient-to-br from-white via-rose-50/50 to-amber-50/70 p-6 shadow-sm sm:p-10 dark:border-zinc-800 dark:from-zinc-950 dark:via-zinc-900 dark:to-rose-950/30">
+        <div className="pointer-events-none absolute -right-12 -top-20 h-64 w-64 rounded-full bg-rose-200/30 blur-3xl dark:bg-rose-900/20" />
+        <div className="relative max-w-2xl">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-rose-600 dark:text-rose-400">NOWMALL · CỬA HÀNG TRỰC TUYẾN</p>
+          <PageHeader title="Khám phá sản phẩm" description="Lọc theo danh mục, mức giá và sắp xếp theo nhu cầu của bạn." />
+        </div>
+      </div>
 
       {/* Featured (real newest stock, unfiltered first page only) */}
       {showHero && (
@@ -223,11 +234,24 @@ function ProductsInner() {
             <option value="price_desc">Giá cao → thấp</option>
             <option value="name">Tên A→Z</option>
           </Select>
-          {(filters.search !== "" || filters.categoryId !== "" || filters.minPrice !== "" || filters.maxPrice !== "" || filters.sort !== "newest") && (
+          <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 bg-white px-3 text-sm font-medium text-zinc-700 transition hover:border-rose-300 hover:bg-rose-50/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800">
+            <input
+              type="checkbox"
+              checked={filters.discountedOnly}
+              onChange={(e) => {
+                const next = { ...filters, discountedOnly: e.target.checked, page: 1 };
+                setFilters(next);
+                syncQuery(next);
+              }}
+              className="h-4 w-4 accent-rose-600"
+            />
+            Đang khuyến mãi
+          </label>
+          {(filters.search !== "" || filters.categoryId !== "" || filters.minPrice !== "" || filters.maxPrice !== "" || filters.sort !== "newest" || filters.discountedOnly) && (
             <button
               type="button"
               onClick={() => {
-                const next: Filters = { search: "", categoryId: "", minPrice: "", maxPrice: "", sort: "newest", page: 1 };
+                const next: Filters = { search: "", categoryId: "", minPrice: "", maxPrice: "", sort: "newest", discountedOnly: false, page: 1 };
                 setFilters(next);
                 router.replace("/products");
               }}

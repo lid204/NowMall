@@ -99,11 +99,11 @@ export function SiteNav() {
         : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100",
     );
 
-  // On homepage: transparent over hero before scroll, solid after scroll.
+  // Keep the homepage header readable over its warm editorial palette.
   const headerTone = isHome
     ? scrolled
-      ? "border-zinc-200 bg-white/90 backdrop-blur-md shadow-sm dark:border-zinc-800 dark:bg-black/60"
-      : "border-transparent bg-transparent dark:border-transparent dark:bg-transparent"
+      ? "border-zinc-200/80 bg-[#f4f1ec]/95 shadow-sm backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/90"
+      : "border-transparent bg-[#f4f1ec] dark:border-transparent dark:bg-zinc-950"
     : "border-zinc-200 bg-white/85 backdrop-blur-md dark:border-zinc-800 dark:bg-black/70";
 
   return (

@@ -64,9 +64,10 @@ export default function ShopDetailPage({ params }: { params: Promise<{ id: strin
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
       <PageHeader back={{ href: "/shops", label: "Tất cả shop" }} title={shop.name} description={shop.description ?? `Shop trên NowMall · /${shop.slug}`} />
 
+      <section className="relative overflow-hidden rounded-[2rem] border border-zinc-200/80 bg-gradient-to-br from-white via-amber-50/50 to-rose-50/60 p-6 shadow-sm sm:p-8 dark:border-zinc-800 dark:from-zinc-950 dark:via-zinc-900 dark:to-rose-950/20">
       <div className="flex items-center gap-4">
         {shop.logo != null && shop.logo !== "" ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -83,6 +84,7 @@ export default function ShopDetailPage({ params }: { params: Promise<{ id: strin
           <p className="mt-1 text-sm text-zinc-500">{products.length} sản phẩm đang hiển thị.</p>
         </div>
       </div>
+      </section>
 
       <section aria-label={`Sản phẩm của ${shop.name}`}>
         <PageHeader title="Sản phẩm của shop" />

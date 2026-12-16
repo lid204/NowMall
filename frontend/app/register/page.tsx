@@ -30,7 +30,7 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="mx-auto flex max-w-md flex-col items-center px-4 py-10 sm:px-6">
+    <div className="mx-auto flex max-w-md flex-col items-center px-4 py-12 sm:px-6 lg:py-16">
       <div className="w-full">
         <PageHeader
           title="Tạo tài khoản NowMall"
@@ -38,7 +38,7 @@ export default function RegisterPage() {
         />
       </div>
 
-      <Card className="mt-6 w-full p-6">
+      <Card className="mt-6 w-full rounded-3xl border-zinc-200/70 bg-white/90 p-6 shadow-[0_24px_70px_-38px_rgba(15,23,42,0.32)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:p-8">
         <form onSubmit={onSubmit} className="space-y-4">
           <Input
             label="Họ và tên"

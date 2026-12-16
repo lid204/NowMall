@@ -129,7 +129,7 @@ export default function OrdersPage() {
     ) : null;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6 lg:py-12">
       <PageHeader title="Đơn hàng của tôi" description="Theo dõi trạng thái đơn hàng thanh toán online qua VNPAY." />
 
       <Tabs items={tabItems} active={tab} onChange={(k: string) => setTab(k as TabKey)} />
@@ -144,7 +144,7 @@ export default function OrdersPage() {
             {orders.data.map((o) => (
               <li
                 key={o.id}
-                className="rounded-xl border border-zinc-200 bg-white p-4 transition hover:border-zinc-400 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-600"
+                className="rounded-3xl border border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] transition duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_24px_60px_-32px_rgba(15,23,42,0.32)] dark:border-zinc-800 dark:bg-zinc-950/90 dark:hover:border-zinc-700"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">

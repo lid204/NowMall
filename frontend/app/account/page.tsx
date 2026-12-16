@@ -133,12 +133,12 @@ export default function AccountPage() {
   if (user == null || me == null) return null;
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-2xl space-y-6 px-4 py-8 sm:px-6 lg:py-12">
       <PageHeader title="Tài khoản" description="Thông tin hồ sơ của bạn trên NowMall." back={{ href: "/", label: "Trang chủ" }} />
 
       {error != null && <Alert tone="error">{error}</Alert>}
 
-      <Card className="p-5">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
         <div className="flex items-center gap-4">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-zinc-900 text-lg font-bold text-white dark:bg-zinc-100 dark:text-zinc-900">
             {(me.fullName || me.email).slice(0, 1).toUpperCase()}
@@ -178,7 +178,7 @@ export default function AccountPage() {
         </p>
       </Card>
 
-      <Card className="p-5">
+      <Card className="rounded-3xl border-zinc-200/70 bg-white/90 p-5 shadow-[0_18px_50px_-32px_rgba(15,23,42,0.28)] backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
         <div className="mb-4">
           <h2 className="font-semibold text-zinc-900 dark:text-zinc-100">Đổi mật khẩu</h2>
           <p className="mt-1 text-sm text-zinc-500">

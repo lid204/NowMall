@@ -7,8 +7,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { catalogApi, livestreamsApi, type Category, type Livestream, type Product } from "../lib/api";
-import { fmtPrice } from "../lib/format";
 import { Alert, EmptyState, ErrorState, LinkButton, ProductCard, Skeleton } from "../components/ui";
+import { ProductPrice } from "../components/product-pricing";
 import { Reveal } from "../components/motion";
 import { useMagnetic, useParallax } from "../components/parallax";
 
@@ -288,7 +288,7 @@ function FeatureProduct({ p, reverse }: { p: Product; reverse: boolean }) {
               {p.description}
             </p>
           )}
-          <p className="mt-4 text-2xl font-bold text-rose-600">{fmtPrice(p.price)}</p>
+          <ProductPrice product={p} size="lg" className="mt-4" showEndsAt />
           <div className="mt-5">
             <LinkButton href={`/products/${p.id}`} variant="outline">
               Xem sản phẩm
@@ -332,7 +332,9 @@ function Discover({ rows }: { rows: Product[] }) {
                       href={`/products/${p.id}`}
                       image={p.images?.[0]?.imageUrl ?? null}
                       name={p.name}
-                      price={p.price}
+                      price={p.finalPrice}
+                      originalPrice={p.price}
+                      discountPercent={p.discountPercent}
                       subtitle={p.shop?.name}
                     />
                   </Reveal>

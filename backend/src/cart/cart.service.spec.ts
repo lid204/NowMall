@@ -14,6 +14,8 @@ type Item = {
     slug: string;
     status: string;
     price: Prisma.Decimal;
+    discountPercent?: number;
+    discountEndsAt?: Date | null;
     shop: { id: string; name: string; slug: string; status: string };
     images: { id: string; imageUrl: string; sortOrder: number; isPrimary: boolean }[];
     inventory: { quantity: number; reservedQuantity: number } | null;
@@ -99,6 +101,45 @@ describe('CartService', () => {
     expect(result.items[0].lineTotal).toBe('51980000.00');
     expect(result.total).toBe('51980000.00');
     expect(result.itemCount).toBe(2);
+  });
+
+  it('uses effective discounted price for cart lines while preserving original price', async () => {
+    wireCart(prisma, [
+      makeItem({
+        product: makeProduct({
+          price: new Prisma.Decimal('100000.00'),
+          discountPercent: 20,
+          discountEndsAt: null,
+        }),
+      }),
+    ]);
+    const result = await service.getCart('u1');
+    expect(result.items[0].unitPrice).toBe('80000.00');
+    expect(result.items[0].lineTotal).toBe('160000.00');
+    expect(result.items[0].product).toMatchObject({
+      price: '100000.00',
+      discountPercent: 20,
+      discountEndsAt: null,
+      finalPrice: '80000.00',
+    });
+    expect(result.subtotal).toBe('160000.00');
+    expect(result.total).toBe('160000.00');
+  });
+
+  it('projects expired discounts as zero and uses the original price', async () => {
+    wireCart(prisma, [
+      makeItem({
+        product: makeProduct({
+          price: new Prisma.Decimal('100000.00'),
+          discountPercent: 50,
+          discountEndsAt: new Date('2020-01-01T00:00:00.000Z'),
+        }),
+      }),
+    ]);
+    const result = await service.getCart('u1');
+    expect(result.items[0].unitPrice).toBe('100000.00');
+    expect(result.items[0].product.discountPercent).toBe(0);
+    expect(result.items[0].product.discountEndsAt).toBeNull();
   });
 
   it('creates cart if none exists', async () => {

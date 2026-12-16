@@ -152,7 +152,9 @@ function ProductsInner() {
                     href={`/products/${p.id}`}
                     image={p.images?.[0]?.imageUrl ?? null}
                     name={p.name}
-                    price={p.price}
+                    price={p.finalPrice}
+                    originalPrice={p.price}
+                    discountPercent={p.discountPercent}
                     subtitle={p.shop?.name}
                     stockLabel={stockLabelFor(p)}
                   />
@@ -278,7 +280,9 @@ function ProductsInner() {
                 href={`/products/${p.id}`}
                 image={p.images?.[0]?.imageUrl ?? null}
                 name={p.name}
-                price={p.price}
+                price={p.finalPrice}
+                originalPrice={p.price}
+                discountPercent={p.discountPercent}
                 subtitle={p.shop?.name}
                 stockLabel={stockLabelFor(p)}
               />

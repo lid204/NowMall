@@ -7,6 +7,7 @@ import {
 import type { Cart, CartItem, Product } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { availableQuantity, serializeDecimal } from '../common/serializers.js';
+import { calculateProductPricing } from '../products/product-pricing.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 type CartItemWithProduct = CartItem & {
@@ -33,6 +34,9 @@ type CartJson = {
       slug: string;
       status: string;
       price: string;
+      discountPercent: number;
+      discountEndsAt: string | null;
+      finalPrice: string;
       shop: { id: string; name: string; slug: string };
       image: string | null;
     };
@@ -188,14 +192,16 @@ export class CartService {
     if (cart == null) throw new NotFoundException('Cart not found');
 
     let subtotal = new Prisma.Decimal(0);
+    const now = new Date();
     const items = cart.items.map((item) => {
-      const line = item.product.price.mul(item.quantity);
+      const pricing = calculateProductPricing(item.product, now);
+      const line = pricing.finalPrice.mul(item.quantity);
       subtotal = subtotal.add(line);
       return {
         id: item.id,
         productId: item.productId,
         quantity: item.quantity,
-        unitPrice: serializeDecimal(item.product.price),
+        unitPrice: serializeDecimal(pricing.finalPrice),
         lineTotal: serializeDecimal(line),
         available: availableQuantity(item.product.inventory),
         product: {
@@ -203,7 +209,10 @@ export class CartService {
           name: item.product.name,
           slug: item.product.slug,
           status: item.product.status,
-          price: serializeDecimal(item.product.price),
+          price: serializeDecimal(pricing.originalPrice),
+          discountPercent: pricing.discountPercent,
+          discountEndsAt: pricing.discountEndsAt?.toISOString() ?? null,
+          finalPrice: serializeDecimal(pricing.finalPrice),
           shop: {
             id: item.product.shop.id,
             name: item.product.shop.name,

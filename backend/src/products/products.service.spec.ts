@@ -232,6 +232,28 @@ describe('ProductsService', () => {
       expect(callArg.orderBy).toEqual([{ price: 'asc' }, { id: 'asc' }]);
     });
 
+    it('filters and prioritizes only currently active discounts', async () => {
+      prisma.product.count.mockResolvedValue(0);
+      prisma.product.findMany.mockResolvedValue([]);
+
+      await service.listPublic({ discountedOnly: true, sort: 'newest' });
+
+      const callArg = prisma.product.findMany.mock.calls[0]![0] as {
+        where: Record<string, unknown>;
+        orderBy: Array<Record<string, string>>;
+      };
+      expect(callArg.where.discountPercent).toEqual({ gt: 0 });
+      expect(callArg.where.OR).toEqual([
+        { discountEndsAt: null },
+        { discountEndsAt: { gt: expect.any(Date) } },
+      ]);
+      expect(callArg.orderBy).toEqual([
+        { discountPercent: 'desc' },
+        { createdAt: 'desc' },
+        { id: 'asc' },
+      ]);
+    });
+
     it('normalizes whitespace/case and escapes LIKE wildcards before filtering', async () => {
       prisma.$queryRaw.mockResolvedValue([]);
       prisma.product.count.mockResolvedValue(0);

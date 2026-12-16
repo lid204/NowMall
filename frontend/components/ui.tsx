@@ -956,6 +956,8 @@ export function ProductCard({
   image,
   name,
   price,
+  originalPrice,
+  discountPercent,
   subtitle,
   stockLabel,
   footer,
@@ -964,6 +966,8 @@ export function ProductCard({
   image?: string | null;
   name: string;
   price?: string;
+  originalPrice?: string;
+  discountPercent?: number;
   subtitle?: string;
   stockLabel?: string;
   footer?: ReactNode;
@@ -1003,7 +1007,14 @@ export function ProductCard({
           {name}
         </p>
         {subtitle != null && <p className="text-xs text-zinc-500">{subtitle}</p>}
-        {price != null && <p className="mt-auto text-sm font-semibold text-rose-600">{fmtPrice(price)}</p>}
+        {price != null && (
+          <div className="mt-auto">
+            <span className="text-sm font-semibold text-rose-600">{fmtPrice(price)}</span>
+            {originalPrice != null && discountPercent != null && discountPercent > 0 && (
+              <span className="ml-2 text-xs text-zinc-400 line-through">{fmtPrice(originalPrice)}</span>
+            )}
+          </div>
+        )}
         {stockLabel != null && <p className="text-xs text-zinc-500">{stockLabel}</p>}
         {footer}
       </div>

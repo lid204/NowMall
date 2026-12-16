@@ -1,8 +1,8 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import type { Inventory, Product, ProductImage, Prisma as PrismaTypes } from '@prisma/client';
+import type { Product, Prisma as PrismaTypes } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { normalizedContainsPattern, normalizedSqlText } from '../common/search-normalization.js';
-import { parsePrice, serializeDecimal } from '../common/serializers.js';
+import { parsePrice } from '../common/serializers.js';
 import { uniqueSlug } from '../common/slug.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ShopsService } from '../shops/shops.service.js';
@@ -10,17 +10,10 @@ import type { CreateProductDto } from './dto/create-product.dto.js';
 import type { CreateProductImageDto } from './dto/create-image.dto.js';
 import type { ProductQueryDto } from './dto/product-query.dto.js';
 import type { UpdateProductDto } from './dto/update-product.dto.js';
+import { serializeProductWithPricing } from './product-pricing.js';
 
-type SerializedProduct = Omit<Product, 'price'> & {
-  price: string;
-  images?: ProductImage[];
-  inventory?: Inventory | null;
-  shop?: { id: string; name: string; slug: string };
-  category?: { id: string; name: string; slug: string };
-};
-
-function serialize(p: Product & { images?: ProductImage[]; inventory?: Inventory | null }): SerializedProduct {
-  return { ...p, price: serializeDecimal(p.price) } as SerializedProduct;
+function serialize<T extends Product>(product: T, now: Date = new Date()) {
+  return serializeProductWithPricing(product, now);
 }
 
 type ProductIdRow = { id: string };
@@ -91,7 +84,10 @@ export class ProductsService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
-    const orderBy = productOrderBy(query.sort);
+    const now = new Date();
+    const orderBy = query.discountedOnly
+      ? [{ discountPercent: 'desc' as const }, ...productOrderBy(query.sort)]
+      : productOrderBy(query.sort);
 
     const where: PrismaTypes.ProductWhereInput = {
       status: 'ACTIVE',
@@ -104,6 +100,10 @@ export class ProductsService {
     }
     if (query.shopId != null) {
       where.shopId = query.shopId;
+    }
+    if (query.discountedOnly === true) {
+      where.discountPercent = { gt: 0 };
+      where.OR = [{ discountEndsAt: null }, { discountEndsAt: { gt: now } }];
     }
     if (query.minPrice != null || query.maxPrice != null) {
       where.price = {
@@ -123,7 +123,7 @@ export class ProductsService {
       }),
     ]);
     return {
-      data: rows.map((r) => serialize(r)),
+      data: rows.map((r) => serialize(r, now)),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }

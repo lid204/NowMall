@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LivestreamsService } from './livestreams.service.js';
 
@@ -256,7 +257,17 @@ describe('LivestreamsService', () => {
     ctx.prisma.livestream.findUnique.mockResolvedValue(LIVE);
     ctx.prisma.product.findUnique.mockResolvedValue({ id: 'p1', shopId: 'shop1' });
     ctx.prisma.livestreamProduct.findUnique.mockResolvedValue({ id: 'lp1' });
-    ctx.prisma.livestreamProduct.findUniqueOrThrow.mockResolvedValue({ id: 'lp1', isPinned: true });
+    ctx.prisma.livestreamProduct.findUniqueOrThrow.mockResolvedValue({
+      id: 'lp1',
+      isPinned: true,
+      product: {
+        id: 'p1',
+        shopId: 'shop1',
+        price: new Prisma.Decimal('100000'),
+        discountPercent: 0,
+        discountEndsAt: null,
+      },
+    });
     // Another product is already pinned — pinning p1 must keep it pinned.
     ctx.prisma.livestreamProduct.findMany.mockResolvedValue([
       { productId: 'p0' },

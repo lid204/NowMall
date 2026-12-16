@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { serializeProductWithPricing } from '../products/product-pricing.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { RealtimeError } from '../realtime/realtime-error.js';
 import { REDIS_STREAM_TTL_SECONDS } from '../realtime/realtime.constants.js';
@@ -65,8 +66,8 @@ export class LivestreamsService {
     });
   }
 
-  getLivestreamById(id: string) {
-    return this.prisma.livestream.findUnique({
+  async getLivestreamById(id: string) {
+    const stream = await this.prisma.livestream.findUnique({
       where: { id },
       include: {
         shop: { select: { id: true, name: true, slug: true } },
@@ -82,6 +83,15 @@ export class LivestreamsService {
         },
       },
     });
+    if (stream == null) return null;
+    const now = new Date();
+    return {
+      ...stream,
+      products: stream.products.map((entry) => ({
+        ...entry,
+        product: serializeProductWithPricing(entry.product, now),
+      })),
+    };
   }
 
   async requireLivestream(id: string) {
@@ -317,7 +327,7 @@ export class LivestreamsService {
       pinnedProductId: pinnedIds[0] ?? null,
       pinnedProductIds: pinnedIds,
     });
-    return this.prisma.livestreamProduct.findUniqueOrThrow({
+    const pinned = await this.prisma.livestreamProduct.findUniqueOrThrow({
       where: { id: attached.id },
       include: {
         product: {
@@ -328,6 +338,10 @@ export class LivestreamsService {
         },
       },
     });
+    return {
+      ...pinned,
+      product: serializeProductWithPricing(pinned.product),
+    };
   }
 
   /**

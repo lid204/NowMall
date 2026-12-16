@@ -127,6 +127,9 @@ export interface Product {
   slug: string;
   description: string | null;
   price: string;
+  discountPercent: number;
+  discountEndsAt: string | null;
+  finalPrice: string;
   status: "DRAFT" | "ACTIVE" | "INACTIVE";
   createdAt: string;
   updatedAt: string;
@@ -299,9 +302,19 @@ export interface ProductQuery {
   shopId?: string;
   minPrice?: number;
   maxPrice?: number;
+  discountedOnly?: boolean;
   sort?: 'price_asc' | 'price_desc' | 'newest' | 'name';
   page?: number;
   limit?: number;
+}
+
+export interface ProductDiscountInput {
+  discountPercent: number;
+  discountEndsAt?: string | null;
+}
+
+export interface BulkDiscountResult {
+  count: number;
 }
 
 export const catalogApi = {
@@ -347,6 +360,14 @@ export const sellerApi = {
     authed<Product>(`/products/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   deleteProduct: (id: string, hard?: boolean) =>
     authed<unknown>(`/products/${id}${hard ? '?hard=true' : ''}`, { method: 'DELETE' }),
+  updateProductDiscount: (id: string, data: ProductDiscountInput) =>
+    authed<Product>(`/seller/products/${id}/discount`, { method: 'PATCH', body: JSON.stringify(data) }),
+  clearProductDiscount: (id: string) =>
+    authed<Product>(`/seller/products/${id}/discount`, { method: 'DELETE' }),
+  updateAllProductDiscounts: (data: ProductDiscountInput) =>
+    authed<BulkDiscountResult>('/seller/products/discount/bulk', { method: 'PATCH', body: JSON.stringify(data) }),
+  clearAllProductDiscounts: () =>
+    authed<BulkDiscountResult>('/seller/products/discount/bulk', { method: 'DELETE' }),
   // images
   addImage: (productId: string, data: { imageUrl: string; sortOrder?: number }) =>
     authed<ProductImage>(`/products/${productId}/images`, { method: 'POST', body: JSON.stringify(data) }),
@@ -384,6 +405,14 @@ export const adminApi = {
   productById: (id: string) => authed<Product>(`/admin/products/${id}`),
   updateProductStatus: (id: string, status: string) =>
     authed<Product>(`/admin/products/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  updateProductDiscount: (id: string, data: ProductDiscountInput) =>
+    authed<Product>(`/admin/products/${id}/discount`, { method: 'PATCH', body: JSON.stringify(data) }),
+  clearProductDiscount: (id: string) =>
+    authed<Product>(`/admin/products/${id}/discount`, { method: 'DELETE' }),
+  updateAllProductDiscounts: (data: ProductDiscountInput) =>
+    authed<BulkDiscountResult>('/admin/products/discount/bulk', { method: 'PATCH', body: JSON.stringify(data) }),
+  clearAllProductDiscounts: () =>
+    authed<BulkDiscountResult>('/admin/products/discount/bulk', { method: 'DELETE' }),
   inventory: () => authed<InventoryWithProduct[]>('/admin/inventory'),
   inventoryByProduct: (productId: string) => authed<Inventory>(`/admin/inventory/${productId}`),
   updateInventory: (productId: string, quantity: number) =>

@@ -14,6 +14,7 @@ import type { AuthUserPayload } from '../auth/decorators/current-user.decorator.
 import { TokenService } from '../auth/token.service.js';
 import { liveRoomName } from './realtime.constants.js';
 import { LivestreamStatusPublisher } from './livestream-status.publisher.js';
+import { ProductPricingPublisher } from './product-pricing-publisher.js';
 import { RealtimeService } from './realtime.service.js';
 import { LikeDto, LivestreamRoomDto, PinProductDto, SendCommentDto, SendReplyDto, UnpinProductDto } from './realtime.dto.js';
 import { RedisService } from './redis.service.js';
@@ -56,12 +57,14 @@ export class LivestreamGateway
     private readonly redis: RedisService,
     private readonly tokenService: TokenService,
     private readonly statusPublisher: LivestreamStatusPublisher,
+    private readonly pricingPublisher: ProductPricingPublisher,
   ) {}
 
   afterInit(server: Server): void {
     // LivestreamsService publishes lifecycle events through this bridge, so
     // the publisher needs the /live server that Nest creates for this gateway.
     this.statusPublisher.attach(server);
+    this.pricingPublisher.attach(server);
   }
 
   /**

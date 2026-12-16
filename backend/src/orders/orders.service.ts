@@ -8,6 +8,7 @@ import {
 import type { OrderStatus } from '@prisma/client';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { serializeDecimal } from '../common/serializers.js';
+import { calculateProductPricing } from '../products/product-pricing.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   classifyEscrowReference,
@@ -1283,16 +1284,18 @@ export class OrdersService {
   async createPractice(productId:string, quanlity:number){
     return(this.prisma as unknown as PrismaClient).$transaction(async(tx)=>{
       const product = await tx.product.findUnique({where:{id:productId}});
+      if(!product) throw new NotFoundException('Product not found');
       const user= await tx.user.findFirst();
       const payment = await tx.payment.findFirst();
-      if(!product||!user||!payment) throw new BadRequestException('Thiếu dữ liệu');
+      if(!user||!payment) throw new BadRequestException('Thiếu dữ liệu');
       const stock = await tx.inventory.updateMany({
         where:{productId,quantity:{gte:quanlity}},
         data:{quantity:{decrement:quanlity}},
       })
       if(stock.count===0)throw new ConflictException('hết hàng')
-      const total = new Prisma.Decimal(product.price).mul(quanlity)
-    return tx.order.create({
+      const pricing = calculateProductPricing(product);
+      const total = pricing.finalPrice.mul(quanlity)
+      return tx.order.create({
       data:{
         id:this.newId(),
         orderCode:generateOrderCode(),

@@ -25,16 +25,18 @@ function makeGateway() {
     verifyAccessToken: vi.fn(() => ({ sub: 'u1', email: 'u@x', role: 'USER' })),
   };
   const statusPublisher = { attach: vi.fn() };
+  const pricingPublisher = { attach: vi.fn() };
   const gateway = new LivestreamGateway(
     realtime as never,
     redis as never,
     tokenService as unknown as TokenService,
     statusPublisher as never,
+    pricingPublisher as never,
   );
   const emit = vi.fn();
   const to = vi.fn(() => ({ emit }));
   (gateway as unknown as { server: unknown }).server = { to };
-  return { gateway, realtime, redis, tokenService, statusPublisher, emit, to };
+  return { gateway, realtime, redis, tokenService, statusPublisher, pricingPublisher, emit, to };
 }
 
 function makeClient() {
@@ -199,6 +201,7 @@ describe('LivestreamGateway (room lifecycle)', () => {
     const server = { to: vi.fn() };
     g.gateway.afterInit(server as never);
     expect(g.statusPublisher.attach).toHaveBeenCalledWith(server);
+    expect(g.pricingPublisher.attach).toHaveBeenCalledWith(server);
   });
 
   it('watch-only disconnect does not decrement presence', async () => {

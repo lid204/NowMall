@@ -15,6 +15,14 @@ export interface LiveComment {
   createdAt: string;
 }
 
+export interface ProductPricingUpdate {
+  productId: string;
+  price: string;
+  discountPercent: number;
+  discountEndsAt: string | null;
+  finalPrice: string;
+}
+
 export interface UseLivestreamState {
   socket: LiveSocket | null;
   connected: boolean;
@@ -30,6 +38,8 @@ export interface UseLivestreamState {
   pinnedProductIds: string[];
   /** Multi-pin: product snapshots keyed by id, from pin broadcasts. */
   pinnedProducts: Record<string, Product>;
+  /** Latest authoritative pricing overlay received for products in this room. */
+  productPricing: Record<string, ProductPricingUpdate>;
   comments: LiveComment[];
   join(livestreamId: string): void;
   leave(livestreamId: string): void;
@@ -58,6 +68,17 @@ function isLiveComment(value: unknown): value is LiveComment {
   );
 }
 
+function isPricingUpdate(value: unknown): value is ProductPricingUpdate {
+  return (
+    isRecord(value) &&
+    typeof value.productId === 'string' &&
+    typeof value.price === 'string' &&
+    typeof value.discountPercent === 'number' &&
+    (value.discountEndsAt === null || typeof value.discountEndsAt === 'string') &&
+    typeof value.finalPrice === 'string'
+  );
+}
+
 /** Client-only Socket.IO lifecycle with reconnect room restoration. */
 export function useLivestream(activeLivestreamId: string | null): UseLivestreamState {
   const [socket, setSocket] = useState<LiveSocket | null>(null);
@@ -72,6 +93,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
   const [pinnedProduct, setPinnedProduct] = useState<Product | null>(null);
   const [pinnedProductIds, setPinnedProductIds] = useState<string[]>([]);
   const [pinnedProducts, setPinnedProducts] = useState<Record<string, Product>>({});
+  const [productPricing, setProductPricing] = useState<Record<string, ProductPricingUpdate>>({});
   const [comments, setComments] = useState<LiveComment[]>([]);
   const currentRoomRef = useRef<string | null>(activeLivestreamId);
   const enabled = activeLivestreamId != null;
@@ -85,6 +107,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     setPinnedProduct(null);
     setPinnedProductIds([]);
     setPinnedProducts({});
+    setProductPricing({});
     setComments([]);
     setError(null);
   }, []);
@@ -217,6 +240,32 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
         });
       }
     };
+    const onPricingUpdated = (payload: unknown) => {
+      if (!payloadMatchesRoom(payload) || !Array.isArray(payload.products)) return;
+      const updates = payload.products.filter(isPricingUpdate);
+      if (updates.length === 0) return;
+      setProductPricing((previous) => {
+        const next = { ...previous };
+        for (const update of updates) next[update.productId] = update;
+        return next;
+      });
+      setPinnedProducts((previous) => {
+        let changed = false;
+        const next = { ...previous };
+        for (const update of updates) {
+          const product = next[update.productId];
+          if (product == null) continue;
+          next[update.productId] = { ...product, ...update };
+          changed = true;
+        }
+        return changed ? next : previous;
+      });
+      setPinnedProduct((previous) => {
+        if (previous == null) return previous;
+        const update = updates.find((item) => item.productId === previous.id);
+        return update == null ? previous : { ...previous, ...update };
+      });
+    };
     const onError = (payload: unknown) => {
       setError(isRecord(payload) && typeof payload.message === 'string' ? payload.message : 'Lỗi realtime.');
     };
@@ -230,6 +279,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     liveSocket.on('live:comment-new', onCommentNew);
     liveSocket.on('live:product-pinned', onPinned);
     liveSocket.on('live:product-unpinned', onUnpinned);
+    liveSocket.on('live:product-pricing-updated', onPricingUpdated);
     liveSocket.on('live:error', onError);
     liveSocket.connect();
 
@@ -243,6 +293,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
       liveSocket.off('live:comment-new', onCommentNew);
       liveSocket.off('live:product-pinned', onPinned);
       liveSocket.off('live:product-unpinned', onUnpinned);
+      liveSocket.off('live:product-pricing-updated', onPricingUpdated);
       liveSocket.off('live:error', onError);
       liveSocket.disconnect();
       if (socketRef.current === liveSocket) socketRef.current = null;
@@ -303,6 +354,7 @@ export function useLivestream(activeLivestreamId: string | null): UseLivestreamS
     pinnedProduct,
     pinnedProductIds,
     pinnedProducts,
+    productPricing,
     comments,
     join,
     leave,

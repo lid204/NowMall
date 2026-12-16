@@ -7,6 +7,7 @@ import {
   sellerApi,
   type Livestream,
   type Product,
+  type ProductDiscountInput,
   type Shop,
 } from "../../../../../lib/api";
 import { errMsg } from "../../../../../lib/format";
@@ -103,6 +104,18 @@ export default function SellerStudioPage({ params }: { params: Promise<{ id: str
     await load();
   }, [shop, id, load]);
 
+  const updateDiscount = useCallback(async (productId: string, input: ProductDiscountInput) => {
+    const updated = await sellerApi.updateProductDiscount(productId, input);
+    setProducts((previous) => previous.map((product) => (product.id === updated.id ? updated : product)));
+    return updated;
+  }, []);
+
+  const clearDiscount = useCallback(async (productId: string) => {
+    const updated = await sellerApi.clearProductDiscount(productId);
+    setProducts((previous) => previous.map((product) => (product.id === updated.id ? updated : product)));
+    return updated;
+  }, []);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -158,6 +171,8 @@ export default function SellerStudioPage({ params }: { params: Promise<{ id: str
           )
         }
         onQueryChange={setPinQuery}
+        onUpdateDiscount={updateDiscount}
+        onClearDiscount={clearDiscount}
         productsError={productsError}
         onRetryProducts={() => void loadProducts(debouncedPinQuery)}
       />

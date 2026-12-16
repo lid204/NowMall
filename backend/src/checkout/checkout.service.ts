@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { availableQuantity, serializeDecimal } from '../common/serializers.js';
 import { AddressesService, type AddressSnapshot } from '../addresses/addresses.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { calculateProductPricing } from '../products/product-pricing.js';
 import { CartService } from '../cart/cart.service.js';
 import { ShippingService } from '../shipping/shipping.service.js';
 
@@ -132,6 +133,7 @@ export class CheckoutService {
       latitude: number | null; longitude: number | null;
     }>();
 
+    const now = new Date();
     const items = rows.map((row) => {
       const { product } = row;
       if (product.status !== 'ACTIVE') {
@@ -146,7 +148,8 @@ export class CheckoutService {
           `Only ${available} unit(s) available for "${product.name}"`,
         );
       }
-      const lineTotal = product.price.mul(row.quantity);
+      const pricing = calculateProductPricing(product, now);
+      const lineTotal = pricing.finalPrice.mul(row.quantity);
       productAmount = productAmount.add(lineTotal);
 
       // Per-shop subtotal
@@ -206,7 +209,7 @@ export class CheckoutService {
         cartItemId: row.id,
         productId: product.id,
         quantity: row.quantity,
-        unitPrice: serializeDecimal(product.price),
+        unitPrice: serializeDecimal(pricing.finalPrice),
         lineTotal: serializeDecimal(lineTotal),
         product: {
           id: product.id,

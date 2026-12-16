@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type Livestream, type Product } from "../../lib/api";
+import { type Livestream, type Product, type ProductDiscountInput } from "../../lib/api";
 import { errMsg, fmtPrice } from "../../lib/format";
 import { Alert, Button, Card, Input, useToast } from "../ui";
+import { DiscountEditor, ProductPrice, hasActiveDiscount } from "../product-pricing";
 import { threadComments, useSellerStudio } from "../../hooks/use-seller-studio";
 import { IngestPanel } from "../ingest-panel";
 import { LivestreamPlayer, type PlayerStatus } from "../livestream-player";
@@ -33,6 +34,11 @@ type Props = {
   onRetryProducts?: () => void;
   /** Notifies the page when a realtime status event changes the stream state. */
   onStreamStatusChange?: (status: "LIVE" | "ENDED") => void;
+  /** Applies a per-product discount from the studio. Returns the updated product when available. */
+  onUpdateDiscount?: (productId: string, input: ProductDiscountInput) => Promise<Product | null>;
+  /** Removes a per-product discount from the studio. Returns the updated product when available. */
+  onClearDiscount?: (productId: string) => Promise<Product | null>;
+  canDiscount?: boolean;
 };
 
 export function StudioShell({
@@ -45,6 +51,9 @@ export function StudioShell({
   productsError = null,
   onRetryProducts,
   onStreamStatusChange,
+  onUpdateDiscount,
+  onClearDiscount,
+  canDiscount = true,
 }: Props) {
   const { push } = useToast();
   const studio = useSellerStudio(livestream.id);
@@ -61,6 +70,8 @@ export function StudioShell({
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [attachQuery, setAttachQuery] = useState("");
+  const [discountTarget, setDiscountTarget] = useState<Product | null>(null);
+  const [pricingOverrides, setPricingOverrides] = useState<Record<string, Product>>({});
 
   const pinnedIds = studio.pinnedProductIds;
   const pinnedId = studio.pinnedProductId;
@@ -108,6 +119,44 @@ export function StudioShell({
     },
     [onAttach, push, studio],
   );
+
+  const withPricing = useCallback(
+    (product: Product): Product => ({
+      ...product,
+      ...(pricingOverrides[product.id] ?? {}),
+      ...(studio.productPricing[product.id] ?? {}),
+    }),
+    [pricingOverrides, studio.productPricing],
+  );
+
+  const saveStudioDiscount = useCallback(
+    async (input: ProductDiscountInput) => {
+      if (discountTarget == null || onUpdateDiscount == null) return;
+      try {
+        const updated = await onUpdateDiscount(discountTarget.id, input);
+        if (updated != null) setPricingOverrides((previous) => ({ ...previous, [updated.id]: updated }));
+        push("success", `Đã cập nhật giảm giá cho “${discountTarget.name}”.`);
+        setDiscountTarget(null);
+      } catch (err: unknown) {
+        push("error", errMsg(err, "Cập nhật giảm giá thất bại."));
+        throw err;
+      }
+    },
+    [discountTarget, onUpdateDiscount, push],
+  );
+
+  const clearStudioDiscount = useCallback(async () => {
+    if (discountTarget == null || onClearDiscount == null) return;
+    try {
+      const updated = await onClearDiscount(discountTarget.id);
+      if (updated != null) setPricingOverrides((previous) => ({ ...previous, [updated.id]: updated }));
+      push("success", `Đã gỡ giảm giá khỏi “${discountTarget.name}”.`);
+      setDiscountTarget(null);
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Gỡ giảm giá thất bại."));
+      throw err;
+    }
+  }, [discountTarget, onClearDiscount, push]);
 
   const handleEnd = useCallback(async () => {
     if (ending) return;
@@ -208,7 +257,8 @@ export function StudioShell({
                   {pinnedIds.length > 0 ? (
                     <ul className="max-h-64 space-y-2 overflow-y-auto pr-1">
                       {pinnedIds.map((pid) => {
-                        const pinnedProduct = studio.pinnedProducts[pid] ?? products.find((p) => p.id === pid) ?? null;
+                        const rawPinnedProduct = studio.pinnedProducts[pid] ?? products.find((p) => p.id === pid) ?? null;
+                        const pinnedProduct = rawPinnedProduct != null ? withPricing(rawPinnedProduct) : null;
                         const pinnedProductImage =
                           pinnedProduct?.images?.find((image) => image.isPrimary)?.imageUrl ??
                           pinnedProduct?.images?.[0]?.imageUrl ??
@@ -216,7 +266,7 @@ export function StudioShell({
                         return (
                           <li
                             key={pid}
-                            className="flex items-center gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5 dark:border-amber-900 dark:bg-amber-950/40"
+                            className="flex flex-wrap items-center gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5 dark:border-amber-900 dark:bg-amber-950/40"
                           >
                             {pinnedProductImage != null ? (
                               // eslint-disable-next-line @next/next/no-img-element
@@ -235,10 +285,15 @@ export function StudioShell({
                               <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                                 {pinnedProduct?.name ?? `Sản phẩm #${pid.slice(-8)}`}
                               </p>
-                              {pinnedProduct?.price != null && (
-                                <p className="text-xs font-semibold text-rose-600">{fmtPrice(pinnedProduct.price)}</p>
+                              {pinnedProduct != null && (
+                                <ProductPrice product={pinnedProduct} size="sm" />
                               )}
                             </div>
+                            {canDiscount && pinnedProduct != null && onUpdateDiscount != null && onClearDiscount != null && (
+                              <Button variant="outline" size="sm" onClick={() => setDiscountTarget(pinnedProduct)}>
+                                Giảm giá
+                              </Button>
+                            )}
                             <Button
                               variant="danger"
                               size="sm"
@@ -284,6 +339,7 @@ export function StudioShell({
                 ) : (
                   <ul className="max-h-64 space-y-1 overflow-y-auto pr-1">
                     {filteredProducts.map((p) => {
+                      const pricedProduct = withPricing(p);
                       const isPinned = pinnedIds.includes(p.id);
                       return (
                       <li key={p.id}>
@@ -300,7 +356,8 @@ export function StudioShell({
                         >
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-zinc-800 dark:text-zinc-200">{p.name}</span>
-                            <span className="block font-semibold text-rose-600">{fmtPrice(p.price)}</span>
+                            <span className="block font-semibold text-rose-600">{fmtPrice(pricedProduct.finalPrice)}</span>
+                            {hasActiveDiscount(pricedProduct) && <span className="text-[10px] text-zinc-400 line-through">{fmtPrice(pricedProduct.price)}</span>}
                           </span>
                           <span
                             className={`inline-flex h-7 shrink-0 items-center rounded-md px-2.5 font-semibold text-white ${
@@ -390,6 +447,18 @@ export function StudioShell({
           )}
         </div>
       </Card>
+
+      {discountTarget != null && onUpdateDiscount != null && onClearDiscount != null && (
+        <DiscountEditor
+          key={discountTarget.id}
+          title={`Giảm giá nhanh “${discountTarget.name}”`}
+          description={<ProductPrice product={withPricing(discountTarget)} size="sm" showEndsAt />}
+          initial={withPricing(discountTarget)}
+          onClose={() => setDiscountTarget(null)}
+          onSubmit={saveStudioDiscount}
+          onClear={clearStudioDiscount}
+        />
+      )}
     </div>
   );
 }

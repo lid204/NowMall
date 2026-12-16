@@ -6,8 +6,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { cartApi, catalogApi, type Product } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
-import { errMsg, fmtPrice } from "../../../lib/format";
+import { errMsg } from "../../../lib/format";
 import { Alert, Badge, Button, Card, ErrorState, Input, LinkButton, LoadingState, PageHeader, Skeleton } from "../../../components/ui";
+import { ProductPrice } from "../../../components/product-pricing";
 
 export default function ProductDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -147,7 +148,7 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
                 <Badge tone="error">Hết hàng</Badge>
               )}
             </div>
-            <p className="mt-3 text-3xl font-bold text-rose-600">{fmtPrice(product.price)}</p>
+            <ProductPrice product={product} size="lg" className="mt-3" showEndsAt />
           </div>
 
           <div className="space-y-1 text-sm text-zinc-600 dark:text-zinc-400">

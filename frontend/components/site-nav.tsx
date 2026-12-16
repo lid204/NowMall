@@ -205,7 +205,7 @@ export function SiteNav() {
                               </div>
                               <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">{p.name}</p>
-                                <p className="text-xs text-rose-600">{fmtPrice(p.price)}</p>
+                                <p className="text-xs text-rose-600">{fmtPrice(p.finalPrice)}</p>
                               </div>
                               <span aria-hidden="true" className="text-xs text-zinc-400">→</span>
                             </Link>

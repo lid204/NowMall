@@ -3,8 +3,8 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { adminApi, catalogApi, type Category, type Product } from "../../../lib/api";
-import { errMsg, fmtPrice, PRODUCT_STATUS_LABELS } from "../../../lib/format";
+import { adminApi, catalogApi, type Category, type Product, type ProductDiscountInput } from "../../../lib/api";
+import { errMsg, PRODUCT_STATUS_LABELS } from "../../../lib/format";
 import {
   Alert,
   Badge,
@@ -23,6 +23,7 @@ import {
   TH,
   useToast,
 } from "../../../components/ui";
+import { DiscountEditor, ProductPrice } from "../../../components/product-pricing";
 
 const PRODUCT_STATUSES = ["DRAFT", "ACTIVE", "INACTIVE"] as const;
 
@@ -46,6 +47,7 @@ export default function AdminProductsPage() {
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [actingId, setActingId] = useState<string | null>(null);
+  const [discountTarget, setDiscountTarget] = useState<Product | "all" | null>(null);
   const requestIdRef = useRef(0);
 
   const LIMIT = 20;
@@ -114,11 +116,50 @@ export default function AdminProductsPage() {
     }
   };
 
+  const saveDiscount = async (input: ProductDiscountInput) => {
+    try {
+      if (discountTarget === "all") {
+        const result = await adminApi.updateAllProductDiscounts(input);
+        push("success", `Đã áp dụng giảm giá cho ${result.count} sản phẩm.`);
+      } else if (discountTarget != null) {
+        await adminApi.updateProductDiscount(discountTarget.id, input);
+        push("success", `Đã cập nhật giảm giá cho “${discountTarget.name}”.`);
+      }
+      setDiscountTarget(null);
+      setRefresh((value) => value + 1);
+    } catch (err: unknown) {
+      const message = errMsg(err, "Cập nhật giảm giá thất bại");
+      setError(message);
+      push("error", message);
+      throw err;
+    }
+  };
+
+  const clearDiscount = async () => {
+    try {
+      if (discountTarget === "all") {
+        const result = await adminApi.clearAllProductDiscounts();
+        push("success", `Đã gỡ giảm giá khỏi ${result.count} sản phẩm.`);
+      } else if (discountTarget != null) {
+        await adminApi.clearProductDiscount(discountTarget.id);
+        push("success", `Đã gỡ giảm giá khỏi “${discountTarget.name}”.`);
+      }
+      setDiscountTarget(null);
+      setRefresh((value) => value + 1);
+    } catch (err: unknown) {
+      const message = errMsg(err, "Gỡ giảm giá thất bại");
+      setError(message);
+      push("error", message);
+      throw err;
+    }
+  };
+
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <PageHeader
         title="Sản phẩm"
         description="Quản lý sản phẩm toàn sàn — lọc theo trạng thái, tìm kiếm và phê duyệt trạng thái."
+        actions={<Button size="sm" variant="outline" onClick={() => setDiscountTarget("all")}>Giảm giá toàn sàn</Button>}
       />
 
       <Card className="p-4">
@@ -181,8 +222,9 @@ export default function AdminProductsPage() {
                   <Badge tone={statusTone(p.status)}>{PRODUCT_STATUS_LABELS[p.status] ?? p.status}</Badge>
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">{p.shop?.name ?? p.shopId}</p>
-                <p className="mt-2 text-sm font-semibold text-rose-600">{fmtPrice(p.price)}</p>
+                <ProductPrice product={p} size="sm" className="mt-2" showEndsAt />
                 <div className="mt-3 flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="outline" onClick={() => setDiscountTarget(p)}>Giảm giá</Button>
                   {PRODUCT_STATUSES.map((st) => (
                     <Button
                       key={st}
@@ -217,13 +259,14 @@ export default function AdminProductsPage() {
                       {p.name}
                     </Link>
                   </TD>
-                  <TD className="font-medium text-rose-600">{fmtPrice(p.price)}</TD>
+                  <TD><ProductPrice product={p} size="sm" showEndsAt /></TD>
                   <TD>
                     <Badge tone={statusTone(p.status)}>{PRODUCT_STATUS_LABELS[p.status] ?? p.status}</Badge>
                   </TD>
                   <TD className="text-xs text-zinc-500">{p.shop?.name ?? p.shopId}</TD>
                   <TD>
                     <div className="flex flex-wrap gap-1">
+                      <Button size="sm" variant="outline" onClick={() => setDiscountTarget(p)}>Giảm giá</Button>
                       {PRODUCT_STATUSES.map((st) => (
                         <Button
                           key={st}
@@ -247,6 +290,18 @@ export default function AdminProductsPage() {
       )}
 
       {error != null && products.length > 0 && <ErrorState message={error} onRetry={() => setRefresh((v) => v + 1)} />}
+
+      {discountTarget != null && (
+        <DiscountEditor
+          key={discountTarget === "all" ? "all" : discountTarget.id}
+          title={discountTarget === "all" ? "Giảm giá toàn sàn" : `Giảm giá “${discountTarget.name}”`}
+          description={discountTarget === "all" ? "Áp dụng cùng một mức giảm cho mọi sản phẩm trên sàn. Thao tác này ghi đè các mức giảm hiện có." : <ProductPrice product={discountTarget} size="sm" showEndsAt />}
+          initial={discountTarget === "all" ? undefined : discountTarget}
+          onClose={() => setDiscountTarget(null)}
+          onSubmit={saveDiscount}
+          onClear={clearDiscount}
+        />
+      )}
     </div>
   );
 }

@@ -102,7 +102,9 @@ export default function ShopDetailPage({ params }: { params: Promise<{ id: strin
                 href={`/products/${p.id}`}
                 image={p.images?.[0]?.imageUrl ?? null}
                 name={p.name}
-                price={p.price}
+                price={p.finalPrice}
+                originalPrice={p.price}
+                discountPercent={p.discountPercent}
                 stockLabel={
                   p.inventory != null
                     ? `Còn ${p.inventory.quantity - p.inventory.reservedQuantity}`

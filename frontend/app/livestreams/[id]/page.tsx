@@ -6,7 +6,7 @@ import { memo, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { catalogApi, livestreamReportsApi, livestreamsApi, type LivestreamReportReason, type Product, type Livestream } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
-import { useLivestream } from "../../../hooks/use-livestream";
+import { useLivestream, type ProductPricingUpdate } from "../../../hooks/use-livestream";
 import { errMsg } from "../../../lib/format";
 import {
   Alert,
@@ -38,12 +38,14 @@ function PinnedProductCardSurface({
   productId,
   snapshot,
   initialProduct,
+  pricing,
   tone,
 }: {
   livestreamId: string;
   productId: string;
   snapshot?: Product;
   initialProduct?: Product;
+  pricing?: ProductPricingUpdate;
   tone: "default" | "ended";
 }) {
   const [product, setProduct] = useState<Product | null>(snapshot ?? initialProduct ?? null);
@@ -94,7 +96,8 @@ function PinnedProductCardSurface({
     );
   }
 
-  return <PinnedProductBuy livestreamId={livestreamId} pinnedProduct={product} tone={tone} />;
+  const pricedProduct = product == null || pricing == null ? product : { ...product, ...pricing };
+  return <PinnedProductBuy livestreamId={livestreamId} pinnedProduct={pricedProduct} tone={tone} />;
 }
 
 /**
@@ -110,6 +113,7 @@ const PinnedProductCard = memo(
     prev.productId === next.productId &&
     prev.snapshot === next.snapshot &&
     prev.initialProduct === next.initialProduct &&
+    prev.pricing === next.pricing &&
     prev.tone === next.tone,
 );
 
@@ -261,6 +265,7 @@ export default function LivestreamRoomPage({ params }: { params: Promise<{ id: s
                 productId={pid}
                 snapshot={live.pinnedProducts[pid]}
                 initialProduct={stream.products?.find((entry) => entry.product.id === pid)?.product}
+                pricing={live.productPricing[pid]}
                 tone={stream.status === "ENDED" ? "ended" : "default"}
               />
             ))}

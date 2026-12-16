@@ -317,8 +317,60 @@ describe('Livestream realtime (e2e)', () => {
 
     const pinP = once(sellerWs, 'live:product-pinned', 5000);
     sellerWs.emit('live:pin-product', { livestreamId: schedId, productId: pid });
-    const pinned = (await pinP) as { productId: string };
+    const pinned = (await pinP) as { productId: string; product: { finalPrice: string } };
     expect(pinned.productId).toBe(pid);
+    expect(pinned.product.finalPrice).toBe('100000.00');
+
+    await request(app.getHttpServer())
+      .patch(`/seller/products/${pid}/discount`)
+      .set(authHeader(seller2))
+      .send({ discountPercent: 20, discountEndsAt: null })
+      .expect(403);
+
+    const discountedP = once(sellerWs, 'live:product-pricing-updated', 5000);
+    await request(app.getHttpServer())
+      .patch(`/seller/products/${pid}/discount`)
+      .set(authHeader(seller))
+      .send({ discountPercent: 20, discountEndsAt: null })
+      .expect(200)
+      .expect((res) => {
+        expect(res.body).toMatchObject({
+          price: '100000.00',
+          discountPercent: 20,
+          discountEndsAt: null,
+          finalPrice: '80000.00',
+        });
+      });
+    expect(await discountedP).toMatchObject({
+      livestreamId: schedId,
+      products: [
+        {
+          productId: pid,
+          price: '100000.00',
+          discountPercent: 20,
+          discountEndsAt: null,
+          finalPrice: '80000.00',
+        },
+      ],
+    });
+
+    const clearedP = once(sellerWs, 'live:product-pricing-updated', 5000);
+    await request(app.getHttpServer())
+      .delete(`/seller/products/${pid}/discount`)
+      .set(authHeader(seller))
+      .expect(200);
+    expect(await clearedP).toMatchObject({
+      livestreamId: schedId,
+      products: [
+        {
+          productId: pid,
+          price: '100000.00',
+          discountPercent: 0,
+          discountEndsAt: null,
+          finalPrice: '100000.00',
+        },
+      ],
+    });
 
     const unpinP = once(sellerWs, 'live:product-unpinned', 5000);
     sellerWs.emit('live:unpin-product', { livestreamId: schedId });

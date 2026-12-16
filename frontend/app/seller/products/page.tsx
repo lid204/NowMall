@@ -2,8 +2,8 @@
 
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
-import { catalogApi, sellerApi, type Category, type Paged, type Product } from "../../../lib/api";
-import { errMsg, fmtPrice, PRODUCT_STATUS_LABELS, statusLabel } from "../../../lib/format";
+import { catalogApi, sellerApi, type Category, type Paged, type Product, type ProductDiscountInput } from "../../../lib/api";
+import { errMsg, PRODUCT_STATUS_LABELS, statusLabel } from "../../../lib/format";
 import {
   Badge,
   Button,
@@ -24,6 +24,7 @@ import {
   Textarea,
   useToast,
 } from "../../../components/ui";
+import { DiscountEditor, ProductPrice } from "../../../components/product-pricing";
 
 const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = {
   ACTIVE: "success",
@@ -60,6 +61,7 @@ export default function SellerProductsPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [discountTarget, setDiscountTarget] = useState<Product | "all" | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -183,6 +185,42 @@ export default function SellerProductsPage() {
     }
   };
 
+  const saveDiscount = async (input: ProductDiscountInput) => {
+    try {
+      if (discountTarget === "all") {
+        const result = await sellerApi.updateAllProductDiscounts(input);
+        push("success", `Đã áp dụng giảm giá cho ${result.count} sản phẩm.`);
+      } else if (discountTarget != null) {
+        await sellerApi.updateProductDiscount(discountTarget.id, input);
+        push("success", `Đã cập nhật giảm giá cho “${discountTarget.name}”.`);
+      }
+      setDiscountTarget(null);
+      await load();
+    } catch (err: unknown) {
+      const message = errMsg(err, "Cập nhật giảm giá thất bại.");
+      push("error", message);
+      throw err;
+    }
+  };
+
+  const clearDiscount = async () => {
+    try {
+      if (discountTarget === "all") {
+        const result = await sellerApi.clearAllProductDiscounts();
+        push("success", `Đã gỡ giảm giá khỏi ${result.count} sản phẩm.`);
+      } else if (discountTarget != null) {
+        await sellerApi.clearProductDiscount(discountTarget.id);
+        push("success", `Đã gỡ giảm giá khỏi “${discountTarget.name}”.`);
+      }
+      setDiscountTarget(null);
+      await load();
+    } catch (err: unknown) {
+      const message = errMsg(err, "Gỡ giảm giá thất bại.");
+      push("error", message);
+      throw err;
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -192,6 +230,9 @@ export default function SellerProductsPage() {
           <>
             <Button size="sm" onClick={openCreate}>
               + Tạo sản phẩm
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setDiscountTarget("all")}>
+              Giảm giá hàng loạt
             </Button>
             <LinkButton href="/seller/inventory" variant="outline" size="sm">
               Kho hàng
@@ -250,10 +291,11 @@ export default function SellerProductsPage() {
                     </Link>
                     <Badge tone={STATUS_TONE[p.status] ?? "neutral"}>{statusLabel(PRODUCT_STATUS_LABELS, p.status)}</Badge>
                   </div>
-                  <p className="mt-1 text-sm font-semibold text-rose-600">{fmtPrice(p.price)}</p>
+                  <ProductPrice product={p} size="sm" className="mt-1" showEndsAt />
                   <p className="mt-1 text-xs text-zinc-500">Kho: {p.inventory != null ? String(p.inventory.quantity) : "—"} · {p.category?.name ?? ""}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button variant="outline" size="sm" onClick={() => openEdit(p)}>Sửa</Button>
+                    <Button variant="outline" size="sm" onClick={() => setDiscountTarget(p)}>Giảm giá</Button>
                     <Button variant="outline" size="sm" loading={togglingId === p.id} onClick={() => void handleToggleStatus(p)}>
                       {p.status === "ACTIVE" ? "Tạm tắt" : "Kích hoạt"}
                     </Button>
@@ -287,7 +329,7 @@ export default function SellerProductsPage() {
                       </Link>
                       {p.category?.name && <p className="text-xs text-zinc-500">{p.category.name}</p>}
                     </TD>
-                    <TD className="font-medium">{fmtPrice(p.price)}</TD>
+                    <TD><ProductPrice product={p} size="sm" showEndsAt /></TD>
                     <TD>
                       <Badge tone={STATUS_TONE[p.status] ?? "neutral"}>{statusLabel(PRODUCT_STATUS_LABELS, p.status)}</Badge>
                     </TD>
@@ -295,6 +337,7 @@ export default function SellerProductsPage() {
                     <TD>
                       <div className="flex flex-wrap gap-1">
                         <Button variant="outline" size="sm" onClick={() => openEdit(p)}>Sửa</Button>
+                    <Button variant="outline" size="sm" onClick={() => setDiscountTarget(p)}>Giảm giá</Button>
                         <Button variant="outline" size="sm" loading={togglingId === p.id} onClick={() => void handleToggleStatus(p)}>
                           {p.status === "ACTIVE" ? "Tạm tắt" : "Kích hoạt"}
                         </Button>
@@ -368,6 +411,27 @@ export default function SellerProductsPage() {
         onConfirm={() => void handleDelete()}
         onCancel={() => setConfirmDeleteId(null)}
       />
+
+      {discountTarget != null && (
+        <DiscountEditor
+          key={discountTarget === "all" ? "all" : discountTarget.id}
+          title={discountTarget === "all" ? "Giảm giá toàn bộ sản phẩm" : `Giảm giá “${discountTarget.name}”`}
+          description={
+            discountTarget === "all"
+              ? "Áp dụng cùng một mức giảm cho tất cả sản phẩm của shop. Thao tác này ghi đè cấu hình giảm giá hiện có."
+              : (
+                <div className="space-y-1">
+                  <p>Giá hiện tại: <ProductPrice product={discountTarget} size="sm" /></p>
+                  <p>Giá bán luôn được máy chủ tính lại khi khách xem sản phẩm.</p>
+                </div>
+              )
+          }
+          initial={discountTarget === "all" ? undefined : discountTarget}
+          onClose={() => setDiscountTarget(null)}
+          onSubmit={saveDiscount}
+          onClear={clearDiscount}
+        />
+      )}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
   livestreamsApi,
   type Livestream,
   type Product,
+  type ProductDiscountInput,
   type Shop,
 } from "../../../../../lib/api";
 import { errMsg } from "../../../../../lib/format";
@@ -126,6 +127,18 @@ export default function AdminStudioPage({ params }: { params: Promise<{ id: stri
     await load();
   }, [id, livestream?.type, load]);
 
+  const updateDiscount = useCallback(async (productId: string, input: ProductDiscountInput) => {
+    const updated = await adminApi.updateProductDiscount(productId, input);
+    setProducts((previous) => previous.map((product) => (product.id === updated.id ? updated : product)));
+    return updated;
+  }, []);
+
+  const clearDiscount = useCallback(async (productId: string) => {
+    const updated = await adminApi.clearProductDiscount(productId);
+    setProducts((previous) => previous.map((product) => (product.id === updated.id ? updated : product)));
+    return updated;
+  }, []);
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -201,6 +214,9 @@ export default function AdminStudioPage({ params }: { params: Promise<{ id: stri
         }
         onQueryChange={setSearch}
         canPin={livestream.type === "SUPER"}
+        onUpdateDiscount={updateDiscount}
+        onClearDiscount={clearDiscount}
+        canDiscount={livestream.type === "SUPER"}
         productsError={productsError}
         onRetryProducts={() => void loadProducts(1, false)}
       />

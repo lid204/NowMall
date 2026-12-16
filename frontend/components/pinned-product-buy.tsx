@@ -12,7 +12,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cartApi, type Product } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
-import { errMsg, fmtPrice } from "../lib/format";
+import { errMsg } from "../lib/format";
+import { ProductPrice } from "./product-pricing";
 import { Alert, Badge, Button, LinkButton } from "./ui";
 
 type PinnedBuyTone = "default" | "empty" | "ended";
@@ -119,7 +120,7 @@ export function PinnedProductBuy({
           <p className="line-clamp-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
             {pinnedProduct.name}
           </p>
-          <p className="mt-1 text-sm font-semibold text-rose-600">{fmtPrice(pinnedProduct.price)}</p>
+          <ProductPrice product={pinnedProduct} size="sm" className="mt-1" showEndsAt />
           <div className="mt-1 flex flex-wrap gap-2">
             {isInactive ? (
               <Badge tone="neutral">Tạm ẩn</Badge>

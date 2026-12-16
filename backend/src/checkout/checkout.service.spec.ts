@@ -80,6 +80,30 @@ describe('CheckoutService', () => {
     expect(summary.paymentMethod).toBe('VNPAY');
   });
 
+  it('uses product-level final price before promotion and snapshots that unit price', async () => {
+    prisma.cartItem.findMany.mockResolvedValue([
+      makeCartItem({
+        quantity: 2,
+        product: {
+          price: new Prisma.Decimal('100000'),
+          discountPercent: 25,
+          discountEndsAt: null,
+        },
+      }),
+    ]);
+
+    const summary = await service.prepare('u1');
+
+    expect(summary.items[0]).toMatchObject({
+      unitPrice: '75000.00',
+      lineTotal: '150000.00',
+    });
+    expect(summary.productAmount).toBe('150000.00');
+    expect(summary.subtotal).toBe('150000.00');
+    expect(summary.sellerDiscountAmount).toBe('0.00');
+    expect(summary.customerPaidAmount).toBe('180000.00');
+  });
+
   it('groups multi-shop cart items by shop', async () => {
     prisma.cartItem.findMany.mockResolvedValue([
       makeCartItem({ id: 'ci1', productId: 'p1', quantity: 1 }),

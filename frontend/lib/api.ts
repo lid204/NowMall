@@ -273,6 +273,24 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ password }),
     }),
+
+  changePassword: (data: { currentPassword: string; newPassword: string }) =>
+    authed<{ message: string }>("/auth/change-password", {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+
+  forgotPassword: (data: { email: string }) =>
+    request<{ message: string; devOtp?: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  resetPassword: (data: { email: string; otp: string; newPassword: string }) =>
+    request<{ message: string }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 export interface ProductQuery {
@@ -506,10 +524,6 @@ export const paymentsApi = {
   get: (id: string) => authed<PaymentDetail>(`/payments/${id}`),
   cancel: (id: string) =>
     authed<Payment>(`/payments/${id}/cancel`, { method: 'PATCH', body: '{}' }),
-  // Manual finalization for a PENDING payment whose VNPAY IPN never arrived.
-  // Available in thesis production builds; backend ownership/state guards remain enforced.
-  devFinalize: (id: string) =>
-    authed<Payment>(`/payments/${id}/dev-finalize`, { method: 'POST', body: '{}' }),
   // Called by the payment/result page with the VNPAY query (no JWT — public verify)
   vnpayReturn: (query: Record<string, string | string[] | undefined>) =>
     request<Payment>(`/payments/vnpay/return${toQuery(query as unknown as QueryParams)}`),
@@ -608,9 +622,6 @@ export const sellerOrdersApi = {
   list: (params: { status?: string; page?: number; limit?: number } = {}) =>
     authed<Paged<Order>>(`/seller/orders${toQuery(params as unknown as QueryParams)}`),
   get: (id: string) => authed<Order>(`/seller/orders/${id}`),
-  /** Thesis repair for an existing SUCCESS order whose escrow hold was never credited. */
-  devResyncEscrow: (id: string) =>
-    authed<Order>(`/seller/orders/${id}/dev-resync-escrow`, { method: "POST", body: "{}" }),
   updateStatus: (
     id: string,
     status: string,

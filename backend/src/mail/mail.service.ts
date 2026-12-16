@@ -133,4 +133,49 @@ export class MailService {
       html: rendered.html,
     });
   }
+
+  /** True only when a real SMTP transporter was created from the env config. */
+  isConfigured(): boolean {
+    return this.transporter != null;
+  }
+
+  /** SMTP_STRICT=true forbids falling back to API devOtp when SMTP is absent. */
+  isStrictDeliveryRequired(): boolean {
+    return process.env.SMTP_STRICT?.trim().toLowerCase() === 'true';
+  }
+
+  /**
+   * Password-recovery OTP email. Unlike order mail previews, this method never
+   * logs the OTP: when SMTP is absent the caller handles the non-strict demo
+   * fallback itself.
+   */
+  async sendPasswordResetOtp(
+    to: string,
+    otp: string,
+    expiresInMinutes = 10,
+  ): Promise<void> {
+    const safeOtp = escapeHtml(otp);
+    const subject = 'Mã xác nhận đặt lại mật khẩu NowMall';
+    const text = `Xin chào,\n\nMã xác nhận đặt lại mật khẩu NowMall của bạn là: ${otp}\nMã có hiệu lực trong ${expiresInMinutes} phút. Nếu bạn không yêu cầu, hãy bỏ qua email này.\n\nNowMall`;
+    const html = `<!doctype html><html><body style="margin:0;background:#f4f4f5;font-family:Arial,sans-serif;color:#18181b">
+      <div style="max-width:520px;margin:0 auto;padding:24px 12px">
+        <div style="background:#fff;border-radius:16px;border:1px solid #e4e4e7;padding:24px">
+          <h1 style="margin:0 0 12px;font-size:20px">Đặt lại mật khẩu NowMall</h1>
+          <p style="margin:0 0 16px;line-height:1.6">Mã xác nhận của bạn là:</p>
+          <p style="margin:0 0 16px;font-size:28px;font-weight:700;letter-spacing:6px;text-align:center">${safeOtp}</p>
+          <p style="margin:0;line-height:1.6">Mã có hiệu lực trong <strong>${Number(expiresInMinutes)} phút</strong>. Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.</p>
+        </div>
+      </div>
+    </body></html>`;
+    if (this.transporter == null) {
+      throw new Error('SMTP is not configured');
+    }
+    await this.transporter.sendMail({
+      from: this.from,
+      to,
+      subject,
+      text,
+      html,
+    });
+  }
 }

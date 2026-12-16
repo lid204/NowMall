@@ -103,6 +103,27 @@ describe('AdminUsersService', () => {
     expect(result.provisioning.walletCreated).toBe(true);
   });
 
+  it('allows assigning the ADMIN role without seller provisioning', async () => {
+    const buyer = { ...USER, role: 'USER' as const };
+    const admin = { ...buyer, role: 'ADMIN' as const };
+    prisma.tx.user.findUnique.mockResolvedValue(buyer);
+    prisma.tx.user.update.mockResolvedValue(admin);
+
+    const result = await service.updateRole('admin-1', 'user-1', 'ADMIN');
+
+    expect(result.user.role).toBe('ADMIN');
+    expect(result.provisioning).toMatchObject({
+      shopCreated: false,
+      walletCreated: false,
+      shop: null,
+    });
+    expect(prisma.tx.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { role: 'ADMIN' } }),
+    );
+    expect(prisma.tx.shop.create).not.toHaveBeenCalled();
+    expect(prisma.tx.wallet.upsert).not.toHaveBeenCalled();
+  });
+
   it('does not delete shop or wallet when demoting a seller', async () => {
     const shop = { id: 'shop-1', name: 'Shop', slug: 'shop', status: 'ACTIVE' };
     prisma.tx.user.findUnique.mockResolvedValue({ ...USER, role: 'SELLER', shop });

@@ -42,6 +42,14 @@ export class UsersService {
     return user;
   }
 
+  /** Password-only update: avoids exposing a generic arbitrary-field patch. */
+  async updatePasswordHash(id: string, passwordHash: string): Promise<User> {
+    return this.prisma.user.update({
+      where: { id },
+      data: { passwordHash },
+    });
+  }
+
   toSafeUser(user: User): Omit<User, 'passwordHash'> {
     const { passwordHash: _hash, ...safe } = user;
     return safe;

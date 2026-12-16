@@ -1,6 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Redis } from 'ioredis';
 
+export const PASSWORD_RESET_TTL_SECONDS = 600;
+export const PASSWORD_RESET_MAX_WRONG_ATTEMPTS = 5;
+
 function redisHost(): string {
   return process.env.REDIS_HOST ?? 'localhost';
 }
@@ -440,6 +443,123 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (err) {
       this.logger.warn(`expireStreamKeys failed: ${(err as Error).message}`);
+    }
+  }
+
+  // ── password reset OTP (fail closed — never degrade to success) ───────
+
+  /** Logical key is pwd-reset:{email} under the shared application prefix. */
+  passwordResetKey(email: string): string {
+    return `${keyPrefix()}pwd-reset:${email.toLowerCase().trim()}`;
+  }
+
+  private passwordResetAttemptsKey(email: string): string {
+    return `${this.passwordResetKey(email)}:attempts`;
+  }
+
+  private passwordResetRateLimitKey(email: string): string {
+    return `${keyPrefix()}pwd-reset:${email.toLowerCase().trim()}:rate`;
+  }
+
+  /** Store a new OTP with TTL and clear the previous wrong-attempt counter. */
+  async storePasswordResetOtp(
+    email: string,
+    otp: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    if (this.client == null) return false;
+    try {
+      const result = await this.client.eval(
+        `redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+         redis.call('DEL', KEYS[2])
+         return 1`,
+        2,
+        this.passwordResetKey(email),
+        this.passwordResetAttemptsKey(email),
+        otp,
+        String(ttlSeconds),
+      );
+      return Number(result) === 1;
+    } catch (err) {
+      this.logger.warn(`storePasswordResetOtp failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * Atomically compare and delete the OTP. Wrong guesses are counted and the
+   * OTP is burned after MAX_WRONG_ATTEMPTS. Returns 'unavailable' so auth code
+   * can fail closed instead of treating a Redis outage as a bad OTP.
+   */
+  async consumePasswordResetOtp(
+    email: string,
+    candidate: string,
+  ): Promise<'consumed' | 'invalid' | 'unavailable'> {
+    if (this.client == null) return 'unavailable';
+    try {
+      const result = await this.client.eval(
+        `local otp = redis.call('GET', KEYS[1])
+         if not otp then return -1 end
+         if otp == ARGV[1] then
+           redis.call('DEL', KEYS[1])
+           redis.call('DEL', KEYS[2])
+           return 1
+         end
+         local attempts = redis.call('INCR', KEYS[2])
+         if attempts == 1 then
+           redis.call('EXPIRE', KEYS[2], ARGV[2])
+         end
+         if attempts >= tonumber(ARGV[3]) then
+           redis.call('DEL', KEYS[1])
+           redis.call('DEL', KEYS[2])
+           return -2
+         end
+         return 0`,
+        2,
+        this.passwordResetKey(email),
+        this.passwordResetAttemptsKey(email),
+        candidate,
+        String(PASSWORD_RESET_TTL_SECONDS),
+        String(PASSWORD_RESET_MAX_WRONG_ATTEMPTS),
+      );
+      return Number(result) === 1 ? 'consumed' : 'invalid';
+    } catch (err) {
+      this.logger.warn(`consumePasswordResetOtp failed: ${(err as Error).message}`);
+      return 'unavailable';
+    }
+  }
+
+  /** Best-effort cleanup when mail delivery fails after the OTP was stored. */
+  async deletePasswordResetOtp(email: string): Promise<boolean> {
+    if (this.client == null) return false;
+    try {
+      await this.client.del(
+        this.passwordResetKey(email),
+        this.passwordResetAttemptsKey(email),
+      );
+      return true;
+    } catch (err) {
+      this.logger.warn(`deletePasswordResetOtp failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Request throttle; null means Redis is unavailable and callers must reject. */
+  async incrPasswordResetRateLimit(
+    email: string,
+    windowSeconds: number,
+  ): Promise<number | null> {
+    if (this.client == null) return null;
+    try {
+      const key = this.passwordResetRateLimitKey(email);
+      const count = await this.client.incr(key);
+      if (count === 1) {
+        await this.client.expire(key, windowSeconds);
+      }
+      return count;
+    } catch (err) {
+      this.logger.warn(`incrPasswordResetRateLimit failed: ${(err as Error).message}`);
+      return null;
     }
   }
 }

@@ -59,6 +59,15 @@ export default function LoginPage() {
             hint="Ít nhất 8 ký tự."
           />
 
+          <div className="-mt-1 text-right">
+            <Link
+              href="/forgot-password"
+              className="text-sm font-medium text-zinc-600 underline hover:text-rose-600 dark:text-zinc-400"
+            >
+              Quên mật khẩu?
+            </Link>
+          </div>
+
           {error != null && <Alert tone="error">{error}</Alert>}
 
           <Button type="submit" loading={loading} size="lg" className="w-full">

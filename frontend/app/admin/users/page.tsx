@@ -95,7 +95,7 @@ export default function AdminUsersPage() {
   };
 
   const confirmRole = async () => {
-    if (roleTarget == null) return;
+    if (roleTarget == null || roleTarget.role === roleTarget.user.role) return;
     setSaving(true);
     setActionError(null);
     try {
@@ -242,10 +242,10 @@ export default function AdminUsersPage() {
                           title={isSelf ? "Không thể tự thay đổi vai trò quản trị" : undefined}
                           onClick={() => {
                             setActionError(null);
-                            setRoleTarget({ user: item, role: item.role === "SELLER" ? "BUYER" : "SELLER" });
+                            setRoleTarget({ user: item, role: item.role });
                           }}
                         >
-                          {item.role === "SELLER" ? "Hạ cấp" : "Làm seller"}
+                          Đổi vai trò
                         </Button>
                         <Button
                           size="sm"
@@ -277,16 +277,22 @@ export default function AdminUsersPage() {
         footer={
           <>
             <Button variant="outline" size="sm" onClick={closeActions} disabled={saving}>Hủy</Button>
-            <Button size="sm" loading={saving} onClick={() => void confirmRole()}>Xác nhận</Button>
+            <Button
+              size="sm"
+              loading={saving}
+              disabled={roleTarget == null || roleTarget.role === roleTarget.user.role}
+              onClick={() => void confirmRole()}
+            >
+              Xác nhận
+            </Button>
           </>
         }
       >
         {roleTarget != null && (
           <div className="space-y-3">
             <p>
-              Đổi <strong>{roleTarget.user.fullName}</strong> từ {" "}
-              <strong>{ROLE_LABELS[roleTarget.user.role]}</strong> sang {" "}
-              <strong>{ROLE_LABELS[roleTarget.role]}</strong>?
+              Chọn vai trò mới cho <strong>{roleTarget.user.fullName}</strong>. Vai trò hiện tại:{" "}
+              <strong>{ROLE_LABELS[roleTarget.user.role]}</strong>.
             </p>
             <Select
               aria-label="Vai trò mới"

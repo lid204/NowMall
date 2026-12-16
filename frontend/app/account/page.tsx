@@ -17,6 +17,12 @@ export default function AccountPage() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [fullName, setFullName] = useState(user?.fullName ?? "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (loading) return;
@@ -85,6 +91,38 @@ export default function AccountPage() {
     }
   };
 
+  const onChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (currentPassword.length === 0) {
+      setPasswordError("Vui lòng nhập mật khẩu hiện tại.");
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 100) {
+      setPasswordError("Mật khẩu mới phải có từ 8 đến 100 ký tự.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Xác nhận mật khẩu mới không khớp.");
+      return;
+    }
+
+    setPasswordSaving(true);
+    try {
+      const result = await authApi.changePassword({ currentPassword, newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordSuccess(result.message);
+    } catch (cause: unknown) {
+      setPasswordError(errMsg(cause, "Đổi mật khẩu thất bại. Vui lòng thử lại."));
+    } finally {
+      setPasswordSaving(false);
+    }
+  };
+
   if (loading || meLoading) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
@@ -138,6 +176,50 @@ export default function AccountPage() {
         <p className="mt-4 text-xs text-zinc-400">
           Nếu việc cập nhật tên chưa được backend hỗ trợ, hệ thống sẽ báo lỗi — thông tin hiển thị vẫn là dữ liệu thực từ API, không có dữ liệu giả.
         </p>
+      </Card>
+
+      <Card className="p-5">
+        <div className="mb-4">
+          <h2 className="font-semibold text-zinc-900 dark:text-zinc-100">Đổi mật khẩu</h2>
+          <p className="mt-1 text-sm text-zinc-500">
+            Mật khẩu mới cần từ 8 đến 100 ký tự. Bạn vẫn giữ phiên đăng nhập hiện tại sau khi đổi.
+          </p>
+        </div>
+        <form onSubmit={onChangePassword} className="space-y-3">
+          <Input
+            label="Mật khẩu hiện tại"
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            autoComplete="current-password"
+            required
+          />
+          <Input
+            label="Mật khẩu mới"
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={100}
+            required
+          />
+          <Input
+            label="Xác nhận mật khẩu mới"
+            type="password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={100}
+            required
+          />
+          {passwordError != null && <Alert tone="error">{passwordError}</Alert>}
+          {passwordSuccess != null && <Alert tone="success">{passwordSuccess}</Alert>}
+          <Button type="submit" loading={passwordSaving}>
+            Cập nhật mật khẩu
+          </Button>
+        </form>
       </Card>
 
       <Card className="flex flex-wrap gap-2 p-4">

@@ -3,7 +3,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { paymentsApi, sellerOrdersApi, type Order, type OrderStatus, type Paged } from "../../../lib/api";
+import { sellerOrdersApi, type Order, type OrderStatus, type Paged } from "../../../lib/api";
 import { estimatedDeliveryMinDate, localDateEndOfDayIso, toLocalDateInputValue } from "../../../lib/date-input";
 import { errMsg, fmtDateTime, fmtPrice, ORDER_STATUS_LABELS, statusLabel } from "../../../lib/format";
 import {
@@ -171,38 +171,6 @@ function SellerOrdersContent() {
     autoOpenedOrderId.current = id;
     void openDetail(id);
   }, [loading, orders, orderIdFromQuery, openDetail]);
-
-  const devActivateEscrow = async () => {
-    if (detail == null) return;
-    setBusyId(detail.id);
-    try {
-      if (detail.payment?.status === "SUCCESS") {
-        // Historical SUCCESS order: repair only this seller-owned order's
-        // missing finance ledger / escrow hold, idempotently.
-        const updated = await sellerOrdersApi.devResyncEscrow(detail.id);
-        if (updated.escrowCreditedNow === true) {
-          push("success", "Đã ghi nhận tiền giam (escrow) vào ví. Xem thẻ “Đang giam (escrow)” trong Ví bán hàng.");
-        } else if (updated.escrowStatus === "HELD") {
-          push("info", "Tiền giam cho đơn này đã được ghi nhận trước đó — không ghi thêm.");
-        } else if (updated.escrowStatus === "LEGACY_CREDITED") {
-          push("info", "Đơn hàng cũ (trước escrow): tiền đã nằm trong Số dư khả dụng của ví.");
-        } else {
-          push("info", "Không có thay đổi — tiền giam chưa được ghi nhận, vui lòng thử lại.");
-        }
-      } else {
-        // PENDING (or unknown) payment: finalize through the payment flow so
-        // status SUCCESS, order creation, finance and escrow commit together.
-        await paymentsApi.devFinalize(detail.payment?.id || detail.id);
-        push("success", "Đã duyệt thanh toán và ghi nhận tiền giam (escrow) cho đơn hàng.");
-      }
-      await openDetail(detail.id);
-      setReloadKey((v) => v + 1);
-    } catch (err: unknown) {
-      push("error", errMsg(err, "Duyệt/kích hoạt giam tiền thất bại."));
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const updateStatus = async (id: string, next: OrderStatus) => {
     if (next === "SHIPPING" && trackingOpenFor !== id) {
@@ -398,21 +366,6 @@ function SellerOrdersContent() {
               >
                 Đóng
               </Button>
-              {[
-                "PENDING",
-                "PREPARING",
-                "PROCESSING",
-                "CHỜ XỬ LÝ",
-              ].includes(String(detail?.status || "").toUpperCase()) && (
-                <Button
-                  className="bg-purple-600 hover:bg-purple-700 text-white font-medium px-4 py-2 rounded-lg"
-                  size="sm"
-                  loading={busyId === detail.id}
-                  onClick={() => void devActivateEscrow()}
-                >
-                  [Dev] Duyệt / Kích hoạt giam tiền
-                </Button>
-              )}
               {(NEXT_STATUS[detail.status] ?? []).map((next) =>
                 next === "CANCELLED" ? (
                   <Button

@@ -6,7 +6,15 @@ vi.mock('nodemailer', () => ({ default: { createTransport } }));
 
 import { MailService, renderOrderConfirmation } from './mail.service.js';
 
-const SMTP_KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'FRONTEND_URL'] as const;
+const SMTP_KEYS = [
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'SMTP_USER',
+  'SMTP_PASS',
+  'SMTP_FROM',
+  'SMTP_STRICT',
+  'FRONTEND_URL',
+] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
 function makeOrder() {
@@ -139,5 +147,72 @@ describe('MailService', () => {
 
     await expect(service.sendOrderConfirmation('missing-order')).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('reports SMTP configuration from the same env that builds the transporter', () => {
+    const unconfigured = new MailService(makePrisma(null) as never);
+    expect(unconfigured.isConfigured()).toBe(false);
+
+    process.env.SMTP_HOST = 'smtp.example.test';
+    process.env.SMTP_USER = 'sender@example.test';
+    process.env.SMTP_PASS = 'placeholder-not-a-real-password';
+    const configured = new MailService(makePrisma(null) as never);
+    expect(configured.isConfigured()).toBe(true);
+  });
+
+  it('requires strict delivery only for SMTP_STRICT=true, case-insensitively', () => {
+    const service = new MailService(makePrisma(null) as never);
+    expect(service.isStrictDeliveryRequired()).toBe(false);
+
+    process.env.SMTP_STRICT = 'TRUE';
+    expect(service.isStrictDeliveryRequired()).toBe(true);
+
+    process.env.SMTP_STRICT = 'false';
+    expect(service.isStrictDeliveryRequired()).toBe(false);
+  });
+
+  it('sends the password-reset OTP as text and HTML without logging it', async () => {
+    process.env.SMTP_HOST = 'smtp.example.test';
+    process.env.SMTP_USER = 'sender@example.test';
+    process.env.SMTP_PASS = 'placeholder-not-a-real-password';
+    process.env.SMTP_FROM = 'NowMall <sender@example.test>';
+    const service = new MailService(makePrisma(null) as never);
+    const logger = (service as unknown as {
+      logger: { log: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+    }).logger;
+    const log = vi.spyOn(logger, 'log');
+    const warn = vi.spyOn(logger, 'warn');
+
+    await service.sendPasswordResetOtp('buyer@example.test', '012345', 10);
+
+    expect(sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: 'NowMall <sender@example.test>',
+        to: 'buyer@example.test',
+        subject: 'Mã xác nhận đặt lại mật khẩu NowMall',
+        text: expect.stringContaining('012345'),
+        html: expect.stringContaining('012345'),
+      }),
+    );
+    expect(sendMail.mock.calls[0][0].text).toContain('10 phút');
+    expect(sendMail.mock.calls[0][0].html).toContain('10 phút');
+    expect(log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('throws instead of previewing or logging when password-reset SMTP is absent', async () => {
+    const service = new MailService(makePrisma(null) as never);
+    const logger = (service as unknown as {
+      logger: { log: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+    }).logger;
+    const log = vi.spyOn(logger, 'log');
+    const warn = vi.spyOn(logger, 'warn');
+
+    await expect(
+      service.sendPasswordResetOtp('buyer@example.test', '012345'),
+    ).rejects.toThrow('SMTP is not configured');
+    expect(log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
   });
 });

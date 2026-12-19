@@ -4,14 +4,14 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FocusEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { catalogApi, cartApi, livestreamsApi, type Category, type Livestream, type Product, type Shop } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
-import { errMsg } from "../lib/format";
+import { errMsg, fmtPrice } from "../lib/format";
 import { Alert, Badge, Button, EmptyState, ErrorState, LinkButton, ProductCard, Skeleton, useToast } from "../components/ui";
-import { ProductPrice } from "../components/product-pricing";
+import { ProductPrice, hasActiveDiscount } from "../components/product-pricing";
 import { Reveal } from "../components/motion";
 import { useMagnetic, useParallax } from "../components/parallax";
 
@@ -56,9 +56,80 @@ function SectionHead({
 
 /* ── Section 1 — Hero ─────────────────────────────────────────────── */
 
-function Hero({ spotlight }: { spotlight?: Product }) {
+function subscribeReducedMotion(onChange: () => void) {
+  const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function getReducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function usePrefersReducedMotion() {
+  return useSyncExternalStore(subscribeReducedMotion, getReducedMotion, () => false);
+}
+
+const HERO_SLIDE_COUNT = 5;
+const HERO_AUTOPLAY_MS = 4500;
+
+function HeroOfferCard({ product }: { product: Product }) {
+  const discounted = hasActiveDiscount(product);
+  return (
+    <>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#6E6E73]">Ưu đãi đang có</p>
+      <h3 className="mt-1.5 line-clamp-2 text-lg font-semibold leading-snug tracking-tight text-[#1D1D1F] sm:text-xl">
+        {product.name}
+      </h3>
+      {product.shop?.name != null && product.shop.name !== "" && (
+        <p className="mt-1 text-xs text-[#6E6E73]">{product.shop.name}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="text-2xl font-bold tracking-tight text-rose-600">{fmtPrice(product.finalPrice)}</span>
+        {discounted && (
+          <>
+            <span className="text-sm text-[#6E6E73] line-through decoration-[#6E6E73]/70">
+              {fmtPrice(product.price)}
+            </span>
+            <span className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold leading-none text-white">
+              -{product.discountPercent}%
+            </span>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Hero({ rows, loading }: { rows: Product[]; loading: boolean }) {
   const mag = useMagnetic(4);
-  const image = spotlight?.images?.[0]?.imageUrl;
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const [index, setIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  const withImage = rows.filter((product) => Boolean(product.images?.[0]?.imageUrl));
+  const withoutImage = rows.filter((product) => !product.images?.[0]?.imageUrl);
+  const slides = [...withImage, ...withoutImage].slice(0, HERO_SLIDE_COUNT);
+  const active = slides.length > 0 ? index % slides.length : 0;
+
+  useEffect(() => {
+    if (slides.length < 2 || paused || prefersReducedMotion) return undefined;
+    const timer = window.setInterval(() => {
+      setIndex((current) => (current + 1) % slides.length);
+    }, HERO_AUTOPLAY_MS);
+    return () => window.clearInterval(timer);
+  }, [slides.length, active, paused, prefersReducedMotion]);
+
+  const goTo = (next: number) => {
+    if (slides.length === 0) return;
+    setIndex(((next % slides.length) + slides.length) % slides.length);
+  };
+
+  const handleFocus = () => setPaused(true);
+  const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false);
+  };
+
   return (
     <section className="relative isolate overflow-hidden bg-[#f4f1ec] text-zinc-950 dark:bg-zinc-950 dark:text-white">
       <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(70%_90%_at_88%_15%,rgba(190,24,93,0.12),transparent_65%)]" />
@@ -83,24 +154,153 @@ function Hero({ spotlight }: { spotlight?: Product }) {
           <p className="nm-hero-ink mt-5 text-xs tracking-wide text-zinc-500" style={{ animationDelay: "440ms" }}>Sản phẩm · Cửa hàng · Livestream</p>
         </div>
 
-        <div className="nm-hero-media relative mx-auto w-full max-w-xl" aria-label={spotlight ? `Sản phẩm nổi bật: ${spotlight.name}` : undefined}>
-          <div className="relative aspect-[4/3] overflow-hidden rounded-[2rem] bg-zinc-200 shadow-2xl shadow-zinc-900/10 dark:bg-zinc-900">
-            {image ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={image} alt={spotlight?.name ?? ""} fetchPriority="high" className="absolute inset-0 h-full w-full object-cover" />
-            ) : (
-              <div aria-hidden="true" className="absolute inset-0 bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.9),transparent_27%),linear-gradient(135deg,#e7e1d8,#c8bbb0_52%,#927b71)] dark:bg-[radial-gradient(circle_at_30%_25%,rgba(255,255,255,0.22),transparent_27%),linear-gradient(135deg,#27272a,#18181b_52%,#3f1d2e)]" />
-            )}
-            <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/5" />
-            <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-4 p-5 text-white sm:p-7">
-              <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-white/75">{spotlight ? "Ưu đãi đang có" : "Khám phá NowMall"}</p>
-                <p className="mt-2 line-clamp-2 text-xl font-semibold tracking-tight sm:text-2xl">{spotlight?.name ?? "Một thế giới sản phẩm đang chờ bạn"}</p>
+        <div
+          className="nm-hero-media relative mx-auto w-full max-w-xl"
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Sản phẩm ưu đãi nổi bật"
+          onMouseEnter={() => setPaused(true)}
+          onMouseLeave={() => setPaused(false)}
+          onFocusCapture={handleFocus}
+          onBlurCapture={handleBlur}
+        >
+          {loading && slides.length === 0 ? (
+            <div className="overflow-hidden rounded-[2rem] border border-[#E5E5EA] bg-white shadow-[0_18px_50px_rgba(0,0,0,0.08)]">
+              <div className="aspect-[4/3] bg-[#F5F5F7]">
+                <Skeleton className="h-full w-full rounded-none" />
               </div>
-              {spotlight && <ProductPrice product={spotlight} size="md" className="shrink-0 text-white [&>span:first-child]:text-white" />}
+              <div className="space-y-3 bg-white p-5 sm:p-6">
+                <Skeleton className="h-3 w-24" />
+                <Skeleton className="h-6 w-3/4" />
+                <Skeleton className="h-7 w-40" />
+              </div>
             </div>
-            {spotlight && <Link href={`/products/${spotlight.id}`} aria-label={`Xem ${spotlight.name}`} className="absolute inset-0 z-10 rounded-[2rem] focus-visible:outline focus-visible:outline-4 focus-visible:outline-rose-500" />}
-          </div>
+          ) : slides.length === 0 ? (
+            <div className="overflow-hidden rounded-[2rem] border border-[#E5E5EA] bg-white shadow-[0_18px_50px_rgba(0,0,0,0.08)]">
+              <div className="flex aspect-[4/3] items-center justify-center bg-[#F5F5F7] p-8">
+                <span aria-hidden="true" className="flex h-20 w-20 items-center justify-center rounded-full border border-[#D2D2D7] bg-white text-[#6E6E73]">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-8 w-8">
+                    <path d="M6 8h12l-1 12H7L6 8Z" strokeLinejoin="round" />
+                    <path d="M9 8V6a3 3 0 0 1 6 0v2" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+              <div className="bg-white p-5 sm:p-6">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#6E6E73]">Khám phá NowMall</p>
+                <p className="mt-2 text-xl font-semibold tracking-tight text-[#1D1D1F]">Ưu đãi đang chờ bạn.</p>
+                <p className="mt-1 text-sm text-[#6E6E73]">Các sản phẩm đang giảm giá sẽ xuất hiện tại đây.</p>
+                <Link href="/products?discountedOnly=true" className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-[#1D1D1F] underline-offset-4 hover:underline">
+                  Xem ưu đãi <span aria-hidden="true">↗</span>
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div className="relative">
+              <div className="overflow-hidden rounded-[2rem] border border-[#E5E5EA] bg-white shadow-[0_18px_50px_rgba(0,0,0,0.08)]">
+                <div className="relative aspect-[4/3] overflow-hidden bg-[#F5F5F7]">
+                  {slides.map((product, slideIndex) => {
+                    const image = product.images?.[0]?.imageUrl;
+                    const isActive = slideIndex === active;
+                    return (
+                      <Link
+                        key={product.id}
+                        href={`/products/${product.id}`}
+                        aria-label={`Xem ${product.name}`}
+                        aria-hidden={!isActive}
+                        tabIndex={isActive ? 0 : -1}
+                        className={`absolute inset-0 flex items-center justify-center p-6 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none sm:p-10 ${
+                          isActive ? "z-10 scale-100 opacity-100" : "pointer-events-none scale-[0.98] opacity-0"
+                        }`}
+                      >
+                        {image ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={image}
+                            alt={product.name}
+                            loading={slideIndex === 0 ? "eager" : "lazy"}
+                            fetchPriority={slideIndex === 0 ? "high" : "auto"}
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <span aria-hidden="true" className="flex h-20 w-20 items-center justify-center rounded-full border border-[#D2D2D7] bg-white text-2xl font-semibold text-[#6E6E73]">
+                            {product.name.trim().charAt(0).toUpperCase() || "N"}
+                          </span>
+                        )}
+                      </Link>
+                    );
+                  })}
+                  {slides.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Sản phẩm trước"
+                        onClick={() => goTo(active - 1)}
+                        className="absolute left-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[#E5E5EA] bg-white/90 text-lg text-[#1D1D1F] shadow-sm transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D1D1F]"
+                      >
+                        ←
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Sản phẩm tiếp theo"
+                        onClick={() => goTo(active + 1)}
+                        className="absolute right-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[#E5E5EA] bg-white/90 text-lg text-[#1D1D1F] shadow-sm transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D1D1F]"
+                      >
+                        →
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="bg-white p-5 sm:p-6">
+                  <div className="grid">
+                    {slides.map((product, slideIndex) => {
+                      const isActive = slideIndex === active;
+                      return (
+                        <div
+                          key={product.id}
+                          aria-hidden={!isActive}
+                          className={`col-start-1 row-start-1 transition-[opacity,transform] duration-500 ease-out motion-reduce:transition-none ${
+                            isActive ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-1 opacity-0"
+                          }`}
+                        >
+                          <Link
+                            href={`/products/${product.id}`}
+                            tabIndex={isActive ? 0 : -1}
+                            className="block rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D1D1F]"
+                          >
+                            <HeroOfferCard product={product} />
+                          </Link>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {slides.length > 1 && (
+                    <div className="mt-4 flex items-center justify-between gap-3 border-t border-[#E5E5EA] pt-3">
+                      <div className="flex items-center gap-1.5" role="tablist" aria-label="Chọn sản phẩm ưu đãi">
+                        {slides.map((product, slideIndex) => (
+                          <button
+                            key={product.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={slideIndex === active}
+                            aria-label={`Xem ${product.name} (${slideIndex + 1}/${slides.length})`}
+                            onClick={() => goTo(slideIndex)}
+                            className={`h-1.5 rounded-full transition-all duration-300 motion-reduce:transition-none ${
+                              slideIndex === active ? "w-5 bg-[#1D1D1F]" : "w-1.5 bg-[#D2D2D7] hover:bg-[#8E8E93]"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span aria-hidden="true" className="text-[11px] tabular-nums text-[#6E6E73]">
+                        {active + 1} / {slides.length}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
           <div aria-hidden="true" className="absolute -bottom-5 -left-4 -z-10 h-24 w-24 rounded-full border border-rose-800/20 sm:-left-8 sm:h-32 sm:w-32" />
         </div>
       </div>
@@ -315,17 +515,12 @@ function QuickAddProduct({ product }: { product: Product }) {
 
 /* ── Section 4 — Categories ───────────────────────────────────────── */
 
-const TILE_TONES = [
-  "from-rose-950 via-zinc-900 to-zinc-950",
-  "from-zinc-800 via-zinc-900 to-black",
-  "from-emerald-950 via-zinc-900 to-zinc-950",
-  "from-sky-950 via-zinc-900 to-zinc-950",
-];
-
 function Categories({ rows }: { rows: Category[] }) {
   const railRef = useRef<HTMLDivElement | null>(null);
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
+  const [productImages, setProductImages] = useState<Record<string, string>>({});
+
   useEffect(() => {
     const rail = railRef.current;
     if (!rail) return undefined;
@@ -342,26 +537,103 @@ function Categories({ rows }: { rows: Category[] }) {
       observer?.disconnect();
     };
   }, [rows.length]);
+
+  useEffect(() => {
+    if (rows.length === 0) return undefined;
+    let cancelled = false;
+    catalogApi.products({ sort: "newest", limit: 100 })
+      .then((result) => {
+        if (cancelled) return;
+        const next: Record<string, string> = {};
+        for (const product of result.data ?? []) {
+          const image = product.images?.[0]?.imageUrl;
+          if (image != null && image !== "" && next[product.categoryId] == null) {
+            next[product.categoryId] = image;
+          }
+        }
+        setProductImages(next);
+      })
+      .catch(() => {
+        // Fall back to category.imageUrl or the initial-letter tile when products are unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rows]);
+
   return (
     <section aria-label="Danh mục" className="mx-auto max-w-7xl px-5 py-14 sm:px-8 sm:py-16">
       <div className="flex items-end justify-between gap-4">
-        <div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-rose-700 dark:text-rose-300">Khám phá theo chủ đề</p><h2 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-950 dark:text-white">Mua theo danh mục</h2></div>
-        <div className="hidden gap-2 sm:flex">
-          <button type="button" aria-label="Cuộn danh mục sang trái" disabled={!canLeft} onClick={() => railRef.current?.scrollBy({ left: -360, behavior: "smooth" })} className="h-10 w-10 rounded-full border border-zinc-300 text-lg disabled:opacity-30 dark:border-zinc-700">←</button>
-          <button type="button" aria-label="Cuộn danh mục sang phải" disabled={!canRight} onClick={() => railRef.current?.scrollBy({ left: 360, behavior: "smooth" })} className="h-10 w-10 rounded-full border border-zinc-300 text-lg disabled:opacity-30 dark:border-zinc-700">→</button>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#6E6E73] dark:text-zinc-400">Khám phá theo chủ đề</p>
+          <h2 className="mt-2 text-3xl font-semibold tracking-tight text-[#1D1D1F] dark:text-zinc-50">Mua theo danh mục</h2>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            aria-label="Cuộn danh mục sang trái"
+            disabled={!canLeft}
+            onClick={() => railRef.current?.scrollBy({ left: -360, behavior: "smooth" })}
+            className="h-10 w-10 rounded-full border border-[#E5E5EA] bg-white text-lg text-[#1D1D1F] transition hover:bg-[#F5F5F7] disabled:opacity-30 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            aria-label="Cuộn danh mục sang phải"
+            disabled={!canRight}
+            onClick={() => railRef.current?.scrollBy({ left: 360, behavior: "smooth" })}
+            className="h-10 w-10 rounded-full border border-[#E5E5EA] bg-white text-lg text-[#1D1D1F] transition hover:bg-[#F5F5F7] disabled:opacity-30 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:bg-zinc-900"
+          >
+            →
+          </button>
         </div>
       </div>
-      {!rows.length ? <div className="mt-6"><EmptyState title="Chưa có danh mục" description="Danh mục sẽ xuất hiện tại đây khi được công bố." icon="🗂️" /></div> :
+      {!rows.length ? (
+        <div className="mt-6"><EmptyState title="Chưa có danh mục" description="Danh mục sẽ xuất hiện tại đây khi được công bố." icon="🗂️" /></div>
+      ) : (
         <div ref={railRef} className="nm-home-rail mt-6 flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth pb-3" aria-label="Danh sách danh mục">
-          {rows.map((category, index) => (
-            <Link key={category.id} href={`/products?categoryId=${category.id}`} className="group relative flex min-h-64 w-[72vw] max-w-[300px] shrink-0 snap-start flex-col justify-end overflow-hidden rounded-[1.5rem] bg-zinc-900 p-5 text-white sm:w-[260px]">
-              {category.imageUrl && <img src={category.imageUrl} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />}
-              <span aria-hidden="true" className={`absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/5 ${category.imageUrl ? "" : TILE_TONES[index % TILE_TONES.length]}`} />
-              <span className="relative text-xl font-semibold tracking-tight">{category.name}</span>
-              {category.description && <span className="relative mt-1 line-clamp-2 text-sm text-white/75">{category.description}</span>}
-            </Link>
-          ))}
-        </div>}
+          {rows.map((category) => {
+            const image = category.imageUrl ?? productImages[category.id] ?? null;
+            const initial = category.name.trim().charAt(0).toUpperCase() || "?";
+            return (
+              <Link
+                key={category.id}
+                href={`/products?categoryId=${category.id}`}
+                className="group flex w-[72vw] max-w-[300px] shrink-0 snap-start flex-col overflow-hidden rounded-[22px] border border-[#E5E5EA] bg-white text-[#1D1D1F] transition-[transform,box-shadow] duration-300 hover:-translate-y-0.5 hover:shadow-[0_10px_30px_rgba(0,0,0,0.06)] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50 dark:hover:shadow-[0_10px_30px_rgba(0,0,0,0.35)] sm:w-[260px]"
+              >
+                <div className="relative flex h-36 items-center justify-center overflow-hidden bg-[#F5F5F7] dark:bg-zinc-900">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[#E5E5EA] bg-white text-2xl font-semibold text-[#6E6E73] transition-transform duration-300 ease-out group-hover:scale-[1.04] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400"
+                  >
+                    {initial}
+                  </span>
+                  {image != null && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={image}
+                      alt=""
+                      loading="lazy"
+                      onError={(event) => { event.currentTarget.style.display = "none"; }}
+                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                    />
+                  )}
+                </div>
+                <div className="flex flex-1 flex-col p-4">
+                  <span className="line-clamp-2 text-base font-semibold tracking-tight text-[#1D1D1F] dark:text-zinc-50">{category.name}</span>
+                  {category.description && (
+                    <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-[#6E6E73] dark:text-zinc-400">{category.description}</span>
+                  )}
+                  <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-[#6E6E73] dark:text-zinc-400">
+                    Xem danh mục <span aria-hidden="true" className="transition-transform duration-300 group-hover:translate-x-0.5">→</span>
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -498,7 +770,6 @@ export default function Home() {
   const [shops, setShops] = useState<Shop[]>([]);
   const [shopsLoading, setShopsLoading] = useState(true);
   const [discounted, setDiscounted] = useState<Product[]>([]);
-  const [spotlight, setSpotlight] = useState<Product | undefined>(undefined);
   const [discountsLoading, setDiscountsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -513,11 +784,10 @@ export default function Home() {
         catalogApi.products({ sort: "newest", limit: 8 }),
         catalogApi.shops(),
       ]);
-      catalogApi.products({ discountedOnly: true, sort: "price_desc", limit: 8 })
+      catalogApi.products({ discountedOnly: true, sort: "price_desc", limit: 20 })
         .then((result) => {
           if (!cancelled) {
             setDiscounted(result.data ?? []);
-            setSpotlight(result.data?.[0]);
           }
         })
         .catch(() => {
@@ -560,7 +830,7 @@ export default function Home() {
   return (
     <>
       {/* Hero renders immediately — usable before data arrives */}
-      <Hero spotlight={spotlight} />
+      <Hero rows={discounted} loading={discountsLoading} />
 
       {loading && (
         <div className="mx-auto max-w-6xl space-y-8 px-4 py-14 sm:px-6">

@@ -1,0 +1,307 @@
+{
+  "basePublicPath": "/seed-media",
+  "brandsDir": "brands",
+  "productsDir": "products",
+  "shops": [
+    {
+      "email": "seller1@gmail.com",
+      "shopName": "Nike Vietnam Store",
+      "logo": {
+        "file": "nike.svg",
+        "source": "https://cdn.simpleicons.org/nike/000000"
+      },
+      "products": [
+        {
+          "name": "Áo thun Nike Sportswear T-Shirt (Đen)",
+          "file": "nike-01.jpg"
+        },
+        {
+          "name": "Áo thun chạy bộ Nike Pro Men's Dri-FIT Tight Short-Sleeve",
+          "file": "nike-02.jpg"
+        },
+        {
+          "name": "Áo tập Nike Pro Training Men's Dri-FIT Short-Sleeve Top",
+          "file": "nike-03.jpg"
+        },
+        {
+          "name": "Áo tay dài Nike Pro Men's Dri-FIT Tight Long-Sleeve",
+          "file": "nike-04.jpg"
+        },
+        {
+          "name": "Quần short tập Nike Pro Men's Dri-FIT Fitness Shorts",
+          "file": "nike-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller2@gmail.com",
+      "shopName": "adidas Vietnam Store",
+      "logo": {
+        "file": "adidas.svg",
+        "source": "https://cdn.simpleicons.org/adidas/000000"
+      },
+      "products": [
+        {
+          "name": "Giày sneaker adidas Samba OG",
+          "file": "adidas-01.jpg"
+        },
+        {
+          "name": "Giày sneaker adidas Superstar II",
+          "file": "adidas-02.jpg"
+        },
+        {
+          "name": "Giày chạy bộ adidas Adizero EVO SL",
+          "file": "adidas-03.jpg"
+        },
+        {
+          "name": "Giày chạy bộ adidas Runfalcon 5",
+          "file": "adidas-04.jpg"
+        },
+        {
+          "name": "Giày thể thao adidas VL Court 3.0",
+          "file": "adidas-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller3@gmail.com",
+      "shopName": "Apple Mobile Store",
+      "logo": {
+        "file": "apple-mobile.svg",
+        "source": "https://cdn.simpleicons.org/apple/000000"
+      },
+      "products": [
+        {
+          "name": "Apple iPhone 18 Pro 256GB Đen",
+          "file": "apple-mobile-01.jpg"
+        },
+        {
+          "name": "Apple iPhone 18 Pro 512GB",
+          "file": "apple-mobile-02.jpg"
+        },
+        {
+          "name": "Apple iPhone 18 Pro 1TB",
+          "file": "apple-mobile-03.jpg"
+        },
+        {
+          "name": "Apple iPhone 17 Pro 512GB",
+          "file": "apple-mobile-04.jpg"
+        },
+        {
+          "name": "Apple iPad Air 11 inch M4 WiFi 128GB",
+          "file": "apple-mobile-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller4@gmail.com",
+      "shopName": "Samsung Store",
+      "logo": {
+        "file": "samsung.svg",
+        "source": "https://cdn.simpleicons.org/samsung/000000"
+      },
+      "products": [
+        {
+          "name": "Samsung Galaxy S26 FE 5G 8GB/128GB",
+          "file": "samsung-01.jpg"
+        },
+        {
+          "name": "Samsung Galaxy S26 5G 12GB/256GB",
+          "file": "samsung-02.jpg"
+        },
+        {
+          "name": "Samsung Galaxy S26+ 5G 12GB/256GB",
+          "file": "samsung-03.jpg"
+        },
+        {
+          "name": "Samsung Galaxy S26 Ultra 5G 12GB/256GB",
+          "file": "samsung-04.jpg"
+        },
+        {
+          "name": "Samsung Galaxy S26 Ultra 5G 12GB/512GB",
+          "file": "samsung-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller5@gmail.com",
+      "shopName": "Apple Mac Studio",
+      "logo": {
+        "file": "apple-mac.svg",
+        "source": "https://cdn.simpleicons.org/apple/000000"
+      },
+      "products": [
+        {
+          "name": "Apple MacBook Neo 13 inch",
+          "file": "apple-mac-01.jpg"
+        },
+        {
+          "name": "Apple MacBook Air M5 13 inch 16GB/512GB",
+          "file": "apple-mac-02.jpg"
+        },
+        {
+          "name": "Apple MacBook Air M5 15 inch 16GB/512GB",
+          "file": "apple-mac-03.jpg"
+        },
+        {
+          "name": "Apple MacBook Pro 14 inch M5 16GB/1TB",
+          "file": "apple-mac-04.jpg"
+        },
+        {
+          "name": "Apple MacBook Pro 14 inch M5 Pro 24GB/1TB",
+          "file": "apple-mac-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller6@gmail.com",
+      "shopName": "Dell Vietnam Store",
+      "logo": {
+        "file": "dell.svg",
+        "source": "https://cdn.simpleicons.org/dell/000000"
+      },
+      "products": [
+        {
+          "name": "Dell Inspiron 15 3520 i3-1215U 8GB/512GB",
+          "file": "dell-01.jpg"
+        },
+        {
+          "name": "Dell Pro 15 PV 15250 P112F013",
+          "file": "dell-02.jpg"
+        },
+        {
+          "name": "Dell XPS 13 2026 DX13260 Core 5-320 16GB/512GB",
+          "file": "dell-03.jpg"
+        },
+        {
+          "name": "Dell XPS 13 9340 Core Ultra 7 16GB/512GB",
+          "file": "dell-04.jpg"
+        },
+        {
+          "name": "Dell XPS 14 2026 DA14260 Ultra X7 32GB/1TB",
+          "file": "dell-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller7@gmail.com",
+      "shopName": "Toshiba Home Store",
+      "logo": {
+        "file": "toshiba.svg",
+        "source": "https://cdn.simpleicons.org/toshiba/000000"
+      },
+      "products": [
+        {
+          "name": "Nồi cơm điện Toshiba 1L RC-10JH1TVN(N)",
+          "file": "toshiba-01.jpg"
+        },
+        {
+          "name": "Nồi cơm điện tử Toshiba 1.8L RC-18DR5UVN(W)",
+          "file": "toshiba-02.jpg"
+        },
+        {
+          "name": "Nồi cơm điện tử Toshiba 1.8L RC-18DR4TVN(H)",
+          "file": "toshiba-03.jpg"
+        },
+        {
+          "name": "Nồi cơm điện cao tần Toshiba 1.8L RC-18RH(CG)VN",
+          "file": "toshiba-04.jpg"
+        },
+        {
+          "name": "Lò vi sóng Toshiba ER-SGS34(S1)VN 34L",
+          "file": "toshiba-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller8@gmail.com",
+      "shopName": "Panasonic Home Store",
+      "logo": {
+        "file": "panasonic.svg",
+        "source": "https://cdn.simpleicons.org/panasonic/000000"
+      },
+      "products": [
+        {
+          "name": "Tủ lạnh Panasonic Inverter 188L NR-BA229PKVN",
+          "file": "panasonic-01.jpg"
+        },
+        {
+          "name": "Tủ lạnh Panasonic Inverter 234L NR-TV261BPKV",
+          "file": "panasonic-02.jpg"
+        },
+        {
+          "name": "Tủ lạnh Panasonic Inverter 445L NR-XZ520CWKV",
+          "file": "panasonic-03.jpg"
+        },
+        {
+          "name": "Tủ lạnh Panasonic Inverter 621L NR-XY680YMMV",
+          "file": "panasonic-04.jpg"
+        },
+        {
+          "name": "Máy giặt Panasonic Inverter 10.5kg NA-FD105X3BV",
+          "file": "panasonic-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller9@gmail.com",
+      "shopName": "Dior Beauty Store",
+      "logo": {
+        "file": "dior.svg",
+        "source": "https://cdn.simpleicons.org/dior/000000"
+      },
+      "products": [
+        {
+          "name": "Son dưỡng Dior Addict Lip Glow Oil 001 Pink",
+          "file": "dior-01.jpg"
+        },
+        {
+          "name": "Nước hoa Miss Dior Essence 80ml",
+          "file": "dior-02.jpg"
+        },
+        {
+          "name": "Nước hoa nam Dior Sauvage EDT 100ml",
+          "file": "dior-03.jpg"
+        },
+        {
+          "name": "Nước hoa nam Dior Sauvage EDP",
+          "file": "dior-04.jpg"
+        },
+        {
+          "name": "Nước hoa Dior J'adore EDP 100ml",
+          "file": "dior-05.jpg"
+        }
+      ]
+    },
+    {
+      "email": "seller10@gmail.com",
+      "shopName": "YSL Beauty Store",
+      "logo": {
+        "file": "ysl.svg",
+        "source": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Saint_Laurent_logo.svg"
+      },
+      "products": [
+        {
+          "name": "Son YSL Rouge Pur Couture 01 Le Rouge",
+          "file": "ysl-01.jpg"
+        },
+        {
+          "name": "Son YSL Lovenude Lip Stain 6ml",
+          "file": "ysl-02.jpg"
+        },
+        {
+          "name": "Nước hoa nữ YSL Libre EDP 50ml",
+          "file": "ysl-03.jpg"
+        },
+        {
+          "name": "Nước hoa nữ YSL Black Opium EDP 90ml",
+          "file": "ysl-04.jpg"
+        },
+        {
+          "name": "Nước hoa nam YSL Myslf EDP 100ml",
+          "file": "ysl-05.jpg"
+        }
+      ]
+    }
+  ]
+}

@@ -211,6 +211,17 @@ body {
   clip-path: inset(0 0 0 0 round 1rem);
 }
 
+/* Horizontal rails: hide the native scrollbar; navigation is via buttons or touch. */
+.nm-home-rail,
+.nm-home-horizontal {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.nm-home-rail::-webkit-scrollbar,
+.nm-home-horizontal::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nm-hero-ink,
   .nm-hero-media,

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
-import { catalogApi, sellerApi, type Category, type Paged, type Product, type ProductDiscountInput } from "../../../lib/api";
+import { catalogApi, sellerApi, type Category, type Paged, type Product, type ProductDiscountInput, type ProductImage } from "../../../lib/api";
 import { errMsg, PRODUCT_STATUS_LABELS, statusLabel } from "../../../lib/format";
 import {
   Badge,
@@ -43,6 +43,29 @@ type FormState = {
 
 const EMPTY_FORM: FormState = { name: "", price: "", categoryId: "", description: "", quantity: "", images: "" };
 
+function ProductThumb({ product }: { product: Product }) {
+  const src = product.images?.[0]?.imageUrl;
+  if (!src) {
+    return (
+      <span
+        aria-hidden="true"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-zinc-300 bg-zinc-50 text-[10px] text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900"
+      >
+        Ảnh
+      </span>
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      className="h-10 w-10 shrink-0 rounded-lg border border-zinc-200 object-cover dark:border-zinc-800"
+    />
+  );
+}
+
 export default function SellerProductsPage() {
   const { push } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
@@ -62,6 +85,33 @@ export default function SellerProductsPage() {
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [discountTarget, setDiscountTarget] = useState<Product | "all" | null>(null);
+
+  const [editImages, setEditImages] = useState<ProductImage[]>([]);
+  const [imagesLoading, setImagesLoading] = useState(false);
+  const [imagesError, setImagesError] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState("");
+  const [addingImage, setAddingImage] = useState(false);
+  const [deletingImageId, setDeletingImageId] = useState<string | null>(null);
+  const editImagesRequest = useRef(0);
+  const editingIdRef = useRef<string | null>(null);
+
+  const refreshEditingProduct = useCallback(async (productId: string) => {
+    const requestId = ++editImagesRequest.current;
+    setImagesLoading(true);
+    setImagesError(null);
+    try {
+      const fresh = await sellerApi.getProduct(productId);
+      if (editImagesRequest.current !== requestId) return;
+      const images = fresh.images ?? [];
+      setEditImages(images);
+      setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, images } : p)));
+    } catch (err: unknown) {
+      if (editImagesRequest.current !== requestId) return;
+      setImagesError(errMsg(err, "Không tải được ảnh sản phẩm."));
+    } finally {
+      if (editImagesRequest.current === requestId) setImagesLoading(false);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -95,16 +145,89 @@ export default function SellerProductsPage() {
     };
   }, [load]);
 
+  const resetImageState = () => {
+    editImagesRequest.current += 1;
+    setEditImages([]);
+    setImagesLoading(false);
+    setImagesError(null);
+    setImageUrl("");
+    setAddingImage(false);
+    setDeletingImageId(null);
+  };
+
+  const closeForm = () => {
+    editingIdRef.current = null;
+    resetImageState();
+    setShowForm(false);
+    setEditingId(null);
+  };
+
   const openCreate = () => {
+    editingIdRef.current = null;
+    resetImageState();
     setEditingId(null);
     setForm({ ...EMPTY_FORM, categoryId: categories[0]?.id ?? "", quantity: "10" });
     setShowForm(true);
   };
 
   const openEdit = (p: Product) => {
+    editingIdRef.current = p.id;
     setEditingId(p.id);
     setForm({ name: p.name, price: p.price, categoryId: p.categoryId, description: p.description ?? "", quantity: "", images: "" });
+    setEditImages(p.images ?? []);
+    setImagesError(null);
+    setImageUrl("");
     setShowForm(true);
+    void refreshEditingProduct(p.id);
+  };
+
+  const handleAddImage = async () => {
+    if (editingId == null) return;
+    const url = imageUrl.trim();
+    if (url === "") {
+      push("error", "Vui lòng nhập URL ảnh.");
+      return;
+    }
+    if (url.length > 500) {
+      push("error", "URL ảnh tối đa 500 ký tự.");
+      return;
+    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
+    } catch {
+      push("error", "URL ảnh phải là đường dẫn http:// hoặc https:// hợp lệ.");
+      return;
+    }
+    setAddingImage(true);
+    const productId = editingId;
+    try {
+      await sellerApi.addImage(productId, { imageUrl: url });
+      push("success", "Đã thêm ảnh sản phẩm.");
+      if (editingIdRef.current !== productId) return;
+      setImageUrl("");
+      await refreshEditingProduct(productId);
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Thêm ảnh thất bại."));
+    } finally {
+      setAddingImage(false);
+    }
+  };
+
+  const handleDeleteImage = async (imageId: string) => {
+    if (editingId == null) return;
+    const productId = editingId;
+    setDeletingImageId(imageId);
+    try {
+      await sellerApi.deleteImage(productId, imageId);
+      push("success", "Đã xóa ảnh sản phẩm.");
+      if (editingIdRef.current !== productId) return;
+      await refreshEditingProduct(productId);
+    } catch (err: unknown) {
+      push("error", errMsg(err, "Xóa ảnh thất bại."));
+    } finally {
+      setDeletingImageId(null);
+    }
   };
 
   const doSubmit = async () => {
@@ -145,9 +268,8 @@ export default function SellerProductsPage() {
         });
         push("success", "Đã cập nhật sản phẩm.");
       }
-      setShowForm(false);
       setForm(EMPTY_FORM);
-      setEditingId(null);
+      closeForm();
       await load();
     } catch (err: unknown) {
       push("error", errMsg(err, "Thao tác thất bại."));
@@ -286,9 +408,12 @@ export default function SellerProductsPage() {
               <li key={p.id}>
                 <Card className="p-4">
                   <div className="flex items-start justify-between gap-2">
-                    <Link href={`/products/${p.id}`} className="min-w-0 flex-1 font-medium text-zinc-900 hover:underline dark:text-zinc-100">
-                      {p.name}
-                    </Link>
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <ProductThumb product={p} />
+                      <Link href={`/products/${p.id}`} className="min-w-0 font-medium text-zinc-900 hover:underline dark:text-zinc-100">
+                        {p.name}
+                      </Link>
+                    </div>
                     <Badge tone={STATUS_TONE[p.status] ?? "neutral"}>{statusLabel(PRODUCT_STATUS_LABELS, p.status)}</Badge>
                   </div>
                   <ProductPrice product={p} size="sm" className="mt-1" showEndsAt />
@@ -324,10 +449,15 @@ export default function SellerProductsPage() {
                 {products.map((p) => (
                   <tr key={p.id}>
                     <TD>
-                      <Link href={`/products/${p.id}`} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">
-                        {p.name}
-                      </Link>
-                      {p.category?.name && <p className="text-xs text-zinc-500">{p.category.name}</p>}
+                      <div className="flex items-center gap-3">
+                        <ProductThumb product={p} />
+                        <div className="min-w-0">
+                          <Link href={`/products/${p.id}`} className="font-medium text-zinc-900 hover:underline dark:text-zinc-100">
+                            {p.name}
+                          </Link>
+                          {p.category?.name && <p className="text-xs text-zinc-500">{p.category.name}</p>}
+                        </div>
+                      </div>
                     </TD>
                     <TD><ProductPrice product={p} size="sm" showEndsAt /></TD>
                     <TD>
@@ -359,11 +489,11 @@ export default function SellerProductsPage() {
       {/* Create / Edit modal */}
       <Modal
         open={showForm}
-        onClose={() => { setShowForm(false); setEditingId(null); }}
+        onClose={closeForm}
         title={editingId == null ? "Tạo sản phẩm" : "Sửa sản phẩm"}
         footer={
           <>
-            <Button variant="outline" size="sm" onClick={() => { setShowForm(false); setEditingId(null); }} disabled={submitting}>
+            <Button variant="outline" size="sm" onClick={closeForm} disabled={submitting}>
               Hủy
             </Button>
             <Button size="sm" loading={submitting} onClick={() => void doSubmit()}>
@@ -392,11 +522,99 @@ export default function SellerProductsPage() {
             </select>
           </div>
           <Textarea label="Mô tả" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} rows={3} placeholder="Mô tả sản phẩm..." />
-          {editingId == null && (
+          {editingId == null ? (
             <>
               <Input label="Số lượng khởi tạo" type="number" value={form.quantity} onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} placeholder="10" />
-              <Input label="Image URLs (phân tách bằng dấu phẩy)" value={form.images} onChange={(e) => setForm((f) => ({ ...f, images: e.target.value }))} placeholder="https://..." />
+              <Input
+                label="URL ảnh (phân tách bằng dấu phẩy)"
+                value={form.images}
+                onChange={(e) => setForm((f) => ({ ...f, images: e.target.value }))}
+                placeholder="https://..."
+                hint="Hiện chỉ hỗ trợ URL ảnh http(s); chưa có API tải file ảnh từ máy."
+              />
             </>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Ảnh sản phẩm</h3>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={imagesLoading}
+                  onClick={() => void refreshEditingProduct(editingId)}
+                >
+                  Làm mới
+                </Button>
+              </div>
+
+              {imagesError != null && <p className="text-xs text-rose-600">{imagesError}</p>}
+
+              {imagesLoading && editImages.length === 0 ? (
+                <p className="text-xs text-zinc-500">Đang tải ảnh...</p>
+              ) : editImages.length === 0 ? (
+                <p className="text-xs text-zinc-500">Sản phẩm chưa có ảnh.</p>
+              ) : (
+                <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {editImages.map((img) => (
+                    <li
+                      key={img.id}
+                      className="relative overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={img.imageUrl} alt="" loading="lazy" className="h-24 w-full object-cover" />
+                      {img.isPrimary && (
+                        <span className="absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                          Ảnh chính
+                        </span>
+                      )}
+                      <div className="flex items-center justify-between gap-1 p-1.5">
+                        <span className="truncate text-[10px] text-zinc-500" title={img.imageUrl}>
+                          #{img.sortOrder + 1}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={deletingImageId === img.id}
+                          disabled={deletingImageId != null && deletingImageId !== img.id}
+                          onClick={() => void handleDeleteImage(img.id)}
+                          className="h-7 px-2 text-xs text-rose-600"
+                        >
+                          Xóa
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                <Input
+                  label="Thêm ảnh bằng URL"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleAddImage();
+                    }
+                  }}
+                  placeholder="https://..."
+                  disabled={addingImage}
+                />
+                <Button
+                  size="sm"
+                  className="sm:mt-6 sm:shrink-0"
+                  loading={addingImage}
+                  disabled={imageUrl.trim() === ""}
+                  onClick={() => void handleAddImage()}
+                >
+                  Thêm URL
+                </Button>
+              </div>
+              <p className="text-xs text-zinc-500">
+                Backend hiện chỉ có API thêm/xóa ảnh theo URL http(s), chưa có API tải file ảnh từ máy.
+              </p>
+            </div>
           )}
         </form>
       </Modal>
